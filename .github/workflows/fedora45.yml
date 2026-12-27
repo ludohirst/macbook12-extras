@@ -223,6 +223,8 @@ jobs:
   integration:
     name: Install drivers and tweaks together
     needs: [security, plan, packages]
+    outputs:
+      srpms: ${{ steps.collect.outputs.srpms }}
     if: >-
       !cancelled() && needs.security.result == 'success' && needs.plan.result == 'success' &&
       needs.plan.outputs.selected != '' &&
@@ -240,6 +242,7 @@ jobs:
       - name: Install build tools
         run: scripts/ci/setup-runner.sh minimal
       - name: Collect verified RPMs for these inputs
+        id: collect
         shell: bash
         env:
           TARGETS: ${{ needs.plan.outputs.kernels }}
@@ -254,3 +257,65 @@ jobs:
           scripts/build/fedora45.sh image
           scripts/ci/run-integration.sh dist/integration
           echo 'Offline installation and independent removal passed for both drivers and all tweaks.' >> "$GITHUB_STEP_SUMMARY"
+
+  publish:
+    name: Publish verified drivers to COPR testing
+    needs: [plan, integration]
+    if: >-
+      !cancelled() && needs.integration.result == 'success' &&
+      github.repository == 'ludohirst/macbook12-extras' && github.ref == 'refs/heads/main' &&
+      (github.event_name == 'push' || github.event_name == 'schedule')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    environment: copr-publish
+    concurrency:
+      group: copr-macbook12-extras-testing
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      actions: read
+    env:
+      PROJECT: ludohirst/macbook12-extras-testing
+      CHROOT: fedora-45-x86_64
+    steps:
+      - name: Check out the tested revision
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install package discovery dependencies
+        run: scripts/ci/setup-runner.sh minimal
+      - name: Match the tested SRPMs to the successful integration run
+        env:
+          TARGETS: ${{ needs.plan.outputs.kernels }}
+          SELECTED_RPMS: ${{ needs.plan.outputs.selected }}
+          EXPECTED_SRPMS: ${{ needs.integration.outputs.srpms }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p dist/targets
+          tr ' ' '\n' <<< "$TARGETS" > dist/targets/kernels.txt
+          python3 -m scripts.ci.integration_inputs --publish
+      - name: Prepare the COPR client
+        run: |
+          scripts/build/fedora45.sh image
+          scripts/ci/build-test-image.sh copr
+      - name: Compare both versions against COPR
+        id: compare
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          scripts/ci/run-copr.sh plan >> "$GITHUB_OUTPUT"
+          test "$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" = "$GITHUB_SHA"
+      - name: Submit only newer SRPMs
+        if: steps.compare.outputs.upload != ''
+        shell: bash
+        env:
+          UPLOAD: ${{ steps.compare.outputs.upload }}
+          COPR_CONFIG: ${{ secrets.COPR_PUBLISH_CONFIG }}
+        run: |
+          printf '%s\n' "$COPR_CONFIG" | scripts/ci/run-copr.sh submit "$UPLOAD"
+      - name: Install signed packages from the testing repository
+        run: |
+          docker run --rm -v "$PWD/dist/publish:/sources:ro" \
+            -v "$PWD/scripts/ci/verify-copr.sh:/verify.sh:ro" \
+            macbook12-fedora45 /verify.sh "$PROJECT" "$CHROOT" /sources
+          echo "Verified signed installation from [$PROJECT](https://copr.fedorainfracloud.org/coprs/$PROJECT/builds/)." >> "$GITHUB_STEP_SUMMARY"

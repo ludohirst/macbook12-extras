@@ -1,0 +1,112 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+import io
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import Mock, patch
+
+from scripts.ci import copr
+
+PROJECT = "ludohirst/macbook12-extras-testing"
+CHROOT = "fedora-45-x86_64"
+AUDIO = "macbook12-audio-kmod"
+CONFIG = f"""[copr-cli]
+login = example
+token = placeholder
+username = ludohirst
+copr_url = {copr.BASE}
+"""
+
+
+class CoprTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.enterContext(patch.object(copr, "SOURCES", self.root))
+        for package in ("audio", "wifi"):
+            (self.root / f"macbook12-{package}-kmod-1.0-9.fc45.src.rpm").touch()
+        self.api = self.enterContext(patch.object(copr, "api"))
+        self.query = self.enterContext(patch("subprocess.check_output"))
+        self.query.side_effect = lambda cmd, **kw: cmd[-1].name.split("-1.0")[0] + " 1 0 1.0 9.fc45"
+        self.build = self.enterContext(patch("subprocess.run"))
+        self.enterContext(patch("sys.stderr", new=io.StringIO()))
+
+    def existing(self, release="9.fc45", state="succeeded"):
+        success = {"id": 32, "state": "succeeded", "chroots": [CHROOT]}
+        builds = {"latest": {"id": 33, "state": state}, "latest_succeeded": success}
+        src = {"name": AUDIO, "arch": "src", "epoch": None, "version": "1.0", "release": release}
+        self.api.side_effect = [{"items": [{"name": AUDIO, "builds": builds}]},
+                                {CHROOT: {"packages": [src]}}]
+
+    def test_first_publication(self):
+        self.api.return_value = {"items": []}
+        self.assertEqual(copr.plan(PROJECT, CHROOT), "audio,wifi")
+        self.build.assert_not_called()
+
+    def test_retry_after_partial_success(self):
+        self.existing(state="failed")
+        self.assertEqual(copr.plan(PROJECT, CHROOT), "wifi")
+        self.api.assert_called_with("build/built-packages/32")
+
+    def test_upgrade(self):
+        self.existing("8.fc45")
+        self.assertEqual(copr.plan(PROJECT, CHROOT), "audio,wifi")
+
+    def test_failed_first_build_is_retried(self):
+        builds = {"latest": {"id": 1, "state": "failed"}, "latest_succeeded": None}
+        self.api.return_value = {"items": [{"name": AUDIO, "builds": builds}]}
+        self.assertEqual(copr.plan(PROJECT, CHROOT), "audio,wifi")
+
+    def test_downgrade_active_or_invalid_response_stops(self):
+        self.existing("10.fc45")
+        with self.assertRaisesRegex(ValueError, "downgrade"):
+            copr.plan(PROJECT, CHROOT)
+        self.existing(state="running")
+        with self.assertRaisesRegex(ValueError, "active"):
+            copr.plan(PROJECT, CHROOT)
+        self.api.side_effect = [{}]
+        with self.assertRaises(KeyError):
+            copr.plan(PROJECT, CHROOT)
+        self.build.assert_not_called()
+
+    def test_unexpected_package(self):
+        self.query.side_effect = None
+        self.query.return_value = "other-package 1 0 1.0 9.fc45"
+        with self.assertRaises(ValueError):
+            copr.candidate("audio")
+        with self.assertRaises(ValueError):
+            copr.submit(PROJECT, CHROOT, "tweaks")
+        self.build.assert_not_called()
+
+    def test_only_selected_source_reaches_client(self):
+        paths = []
+
+        def upload(cmd, **kwargs):
+            path = Path(cmd[2])
+            paths.append(path)
+            self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+            self.assertEqual(cmd[3:], ["build", "--chroot", CHROOT, PROJECT, copr.source("wifi")])
+            self.assertNotIn("placeholder", str(cmd))
+            return Mock(stdout="Created builds: 123", returncode=0)
+
+        self.build.side_effect = upload
+        with patch("sys.stdin", io.StringIO(CONFIG)), patch("sys.stdout", io.StringIO()) as report, \
+                patch.object(copr, "credential", return_value=CONFIG):
+            copr.submit(PROJECT, CHROOT, "wifi")
+        self.assertIn("/build/123/", report.getvalue())
+        self.assertFalse(paths[0].exists())
+        self.build.assert_called_once()
+
+    def test_credentials_checked_before_submission(self):
+        http = Mock(RequestException=OSError)
+        http.get.return_value.status_code = 200
+        http.get.return_value.json.return_value = {"name": "other"}
+        with patch.dict("sys.modules", requests=http), patch("sys.stdout", io.StringIO()):
+            for raw in (CONFIG.replace(copr.BASE, "https://example.com"), "invalid", CONFIG):
+                with patch("sys.stdin", io.StringIO(raw)), self.assertRaises(SystemExit):
+                    copr.submit(PROJECT, CHROOT, "audio")
+            http.get.assert_called_once()
+            http.get.return_value.json.return_value = {"name": "ludohirst"}
+            self.assertIn("token = placeholder", copr.credential(CONFIG, "ludohirst"))
+        self.build.assert_not_called()

@@ -4,6 +4,15 @@ set -euo pipefail
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.."
 engine=${CONTAINER_ENGINE:-docker}
 case ${1:-} in
+    copr)
+        "$engine" build --tag macbook12-copr -f - scripts/ci <<'DOCKER'
+FROM macbook12-fedora45
+RUN dnf -y --setopt=install_weak_deps=False install copr-cli python3-rpm python3-requests
+COPY copr.py /copr.py
+ENTRYPOINT ["python3", "/copr.py"]
+DOCKER
+        exit 0
+        ;;
     source-check)
         "$engine" build --tag macbook12-source-check -f - containers/fedora45 <<'DOCKER'
 FROM macbook12-fedora45
@@ -12,7 +21,7 @@ DOCKER
         exit 0
         ;;
     integration) ;;
-    *) echo "Usage: $0 {source-check|integration}" >&2; exit 2 ;;
+    *) echo "Usage: $0 {source-check|integration|copr}" >&2; exit 2 ;;
 esac
 
 context=$(mktemp -d)

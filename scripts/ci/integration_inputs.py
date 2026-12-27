@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""Resolve RPMs once, download by ID and verify both the ZIP and its contents."""
+"""Verify RPM artifacts for integration and stage the same SRPMs for publication."""
 
+import argparse
 import hashlib
 import io
 import json
@@ -13,7 +14,7 @@ from zipfile import ZipFile
 
 from scripts.ci.artifacts import artifact_files, manifest
 from scripts.ci.fingerprint import ARCHIVE_DIGEST, api, artifact_name, inputs
-from scripts.ci.packages import discover
+from scripts.ci.packages import discover, packit_config
 
 MAX_ARCHIVE_BYTES = 128 * 1024 * 1024
 
@@ -68,14 +69,28 @@ def download(base, item, directory, expected):
                 output.write(bundle.read(name))
 
 
-def collect(root, output, env):
+def stage_sources(root, drivers):
+    job, = packit_config(root)["jobs"]
+    names = job["packages"]
+    if (job["job"] != "copr_build" or job["trigger"] != "ignore"
+            or not isinstance(names, list) or sorted(names) != ["audio", "wifi"]
+            or not set(names).issubset(drivers)):
+        raise ValueError("Expected only the audio and Wi-Fi akmods for direct publication")
+    target = root / "dist/publish"
+    target.mkdir(parents=True)
+    for name in names:
+        source = drivers[name]
+        source.rename(target / source.name)
+
+
+def collect(root, output, env, *, publish=False):
     selected = json.loads(env["SELECTED_RPMS"])
     repo = env["GITHUB_REPOSITORY"]
     base = f"repos/{repo}/actions"
     packages = discover(root)
     if set(selected) != {p["id"] for p in packages}:
         raise ValueError("Build plan does not cover the current package manifest")
-    summary = []
+    summary, digests, drivers = [], {}, {}
     for package in packages:
         name = package["id"]
         expected = inputs(root, package)
@@ -92,17 +107,30 @@ def collect(root, output, env):
                 raise ValueError(f"RPM manifest or file digest mismatch for {name}")
             directory.rename(output / name)
         source = verified["srpm"]
+        digests[name] = verified["sha256"][source]
+        if package["type"] == "akmod":
+            drivers[name] = output / name / source
         summary.append(
             f"### Verified {name} RPMs\n"
             f'- Run {choice["run"]}, revision `{commit}`\n'
             f'- Artifact {item["id"]}, `{item["digest"]}`\n'
-            f'- `{source}`, `sha256:{verified["sha256"][source]}`\n')
+            f'- `{source}`, `sha256:{digests[name]}`\n')
+    if publish:
+        if json.loads(env["EXPECTED_SRPMS"]) != digests:
+            raise ValueError("SRPMs differ from the verified integration run")
+        stage_sources(root, drivers)
+    elif env.get("GITHUB_OUTPUT"):
+        with open(env["GITHUB_OUTPUT"], "a") as step:
+            print("srpms=" + json.dumps(digests, separators=(",", ":")), file=step)
     report = "\n".join(summary)
     print(report)
     if env.get("GITHUB_STEP_SUMMARY"):
         with open(env["GITHUB_STEP_SUMMARY"], "a") as step:
             print(report, file=step)
+    return digests
 
 
 if __name__ == "__main__":
-    collect(Path.cwd(), Path("dist/integration"), os.environ)
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--publish", action="store_true")
+    collect(Path.cwd(), Path("dist/integration"), os.environ, publish=parser.parse_args().publish)

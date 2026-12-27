@@ -12,13 +12,30 @@ import yaml
 
 
 class SecurityPolicy(unittest.TestCase):
-    def test_packit_builds_stay_local(self):
+    def test_only_direct_publication_to_testing(self):
         config = yaml.safe_load(Path(".packit.yaml").read_text())
         self.assertTrue(config["preserve_spec"])
         job, = config["jobs"]
         self.assertEqual(job["job"], "copr_build")
         self.assertEqual(job["trigger"], "ignore")
         self.assertEqual(set(job["packages"]), {"audio", "wifi"})
+        workflow = yaml.load(Path(".github/workflows/fedora45.yml").read_text(), Loader=yaml.BaseLoader)
+        publish = workflow["jobs"]["publish"]
+        self.assertEqual(publish["environment"], "copr-publish")
+        self.assertEqual(publish["env"]["PROJECT"], "ludohirst/macbook12-extras-testing")
+        self.assertEqual(publish["env"]["PROJECT"], f'{job["owner"]}/{job["project"]}')
+        self.assertEqual([publish["env"]["CHROOT"]], job["targets"])
+        self.assertEqual(set(publish["needs"]), {"plan", "integration"})
+        self.assertEqual(publish["if"], (
+            "!cancelled() && needs.integration.result == 'success' && "
+            "github.repository == 'ludohirst/macbook12-extras' && github.ref == 'refs/heads/main' && "
+            "(github.event_name == 'push' || github.event_name == 'schedule')"
+        ))
+        self.assertEqual(publish["concurrency"]["cancel-in-progress"], "false")
+        submit, = [s for s in publish["steps"] if "COPR_CONFIG" in s.get("env", {})]
+        self.assertEqual(submit["if"], "steps.compare.outputs.upload != ''")
+        self.assertEqual(submit["env"]["COPR_CONFIG"], "${{ secrets.COPR_PUBLISH_CONFIG }}")
+        self.assertIn("scripts/ci/run-copr.sh submit", submit["run"])
 
     def test_workflows(self):
         for path in Path(".github/workflows").glob("*.yml"):
@@ -29,9 +46,11 @@ class SecurityPolicy(unittest.TestCase):
                 self.assertLessEqual(set(workflow["on"]), {
                     "push", "pull_request", "workflow_dispatch", "schedule"
                 })
-                self.assertNotRegex(content, r"(?i)\bsecrets\s*[.\[]")
-                for job in workflow["jobs"].values():
-                    self.assertNotIn("environment", job)
+                references = re.findall(r"(?i)\bsecrets\s*[.\[]", content)
+                self.assertEqual(len(references), int(path.name == "fedora45.yml"))
+                for name, job in workflow["jobs"].items():
+                    if (path.name, name) != ("fedora45.yml", "publish"):
+                        self.assertNotIn("environment", job)
                     self.assertNotIn("secrets", job)
                     self.assertNotIn("uses", job)
                     self.assertEqual(job["runs-on"], "ubuntu-24.04")
@@ -91,7 +110,7 @@ esac
             scans = engine.with_suffix(".scans").read_text().splitlines()
 
         expected = [f"macbook12-{p.parent.name}" for p in Path("containers").glob("*/Dockerfile")]
-        expected += ["macbook12-source-check", "macbook12-integration"]
+        expected += ["macbook12-source-check", "macbook12-integration", "macbook12-copr"]
         self.assertCountEqual(re.findall(r"--tag (\S+)", builds), expected)
         self.assertCountEqual([line.split()[0] for line in scans], expected)
         for line in scans:

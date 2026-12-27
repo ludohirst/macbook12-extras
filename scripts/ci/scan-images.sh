@@ -36,7 +36,7 @@ for file in containers/*/Dockerfile; do
     fi
     scan "$image"
 done
-for target in source-check integration; do
+for target in source-check integration copr; do
     scripts/ci/build-test-image.sh "$target"
     scan "macbook12-$target"
 done

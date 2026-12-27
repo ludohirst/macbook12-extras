@@ -11,7 +11,7 @@ from zipfile import ZipFile, ZipInfo
 
 from scripts.ci.artifacts import artifact_files, record
 from scripts.ci.fingerprint import artifact_name
-from scripts.ci.integration_inputs import collect
+from scripts.ci.integration_inputs import collect, stage_sources
 
 
 class IntegrationInputsTest(unittest.TestCase):
@@ -41,7 +41,7 @@ class IntegrationInputsTest(unittest.TestCase):
             "id": 41, "head_branch": "main", "head_sha": self.build["GITHUB_SHA"],
             "repository_id": 5, "head_repository_id": 5}}
 
-    def collect(self, *, fresh=False, metadata=None, plan=None, payload=None, tamper=False):
+    def collect(self, *, fresh=False, metadata=None, plan=None, payload=None, tamper=False, publish=False):
         record(self.package, self.env if fresh else self.build)
         blob = io.BytesIO()
         with ZipFile(blob, "w") as zipfile:
@@ -66,14 +66,45 @@ class IntegrationInputsTest(unittest.TestCase):
              patch("scripts.ci.integration_inputs.inputs", return_value=self.data), \
              patch("scripts.ci.integration_inputs.api", return_value=response) as api, \
              patch("subprocess.check_output", return_value=b"bad" if tamper else blob.getvalue()) as gh:
-            collect(self.root, self.root / "rpms", self.env)
+            collect(self.root, self.root / "rpms", self.env, publish=publish)
         gh.assert_called_once_with(["gh", "api", "repos/owner/repo/actions/artifacts/123/zip"], timeout=120)
         return api
 
     def test_current_build_resolves_id_in_current_run(self):
+        self.env["GITHUB_OUTPUT"] = str(self.root / "outputs")
         self.collect(fresh=True).assert_called_once_with(
             f'repos/owner/repo/actions/runs/42/artifacts?name={self.item["name"]}&per_page=100')
         self.assertIn(self.source_digest, (self.root / "summary").read_text())
+        self.assertEqual((self.root / "outputs").read_text(), f'srpms={{"fix":"{self.source_digest}"}}\n')
+        self.assertFalse((self.root / "dist/publish").exists())
+
+    def test_publisher_rejects_valid_archive_with_different_integration_digest(self):
+        self.env["EXPECTED_SRPMS"] = json.dumps({"fix": "0" * 64})
+        with self.assertRaisesRegex(ValueError, "differ from the verified integration run"):
+            self.collect(fresh=True, publish=True)
+        self.assertFalse((self.root / "dist/publish").exists())
+
+    def test_publication_stages_only_allowlisted_driver_sources(self):
+        drivers = {name: self.package / f"{name}.src.rpm" for name in ("audio", "wifi", "extra")}
+        for name, source in drivers.items():
+            source.write_text(name)
+        target = self.root / "dist/publish"
+        job = {"job": "copr_build", "trigger": "ignore", "packages": ["audio", "wifi"]}
+        with patch("scripts.ci.integration_inputs.packit_config") as config:
+            for change in ({"packages": ["audio", "extra"]}, {"packages": ["audio", "wifi", "tweaks"]},
+                           {"trigger": "commit"}, {"job": "tests"}):
+                config.return_value = {"jobs": [job | change]}
+                with self.subTest(change=change), self.assertRaises(ValueError):
+                    stage_sources(self.root, drivers)
+            config.return_value = {"jobs": [job]}
+            with self.assertRaises(ValueError):
+                stage_sources(self.root, {"audio": drivers["audio"]})
+            self.assertFalse(target.exists())
+            stage_sources(self.root, drivers)
+            self.assertEqual({p.name: p.read_text() for p in target.iterdir()},
+                             {"audio.src.rpm": "audio", "wifi.src.rpm": "wifi"})
+            with self.assertRaises(FileExistsError):
+                stage_sources(self.root, drivers)
 
     def test_partial_retry_reuses_original_id_and_commit(self):
         self.collect().assert_called_once_with("repos/owner/repo/actions/artifacts/123")
