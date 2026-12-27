@@ -3,15 +3,16 @@
 
 Name:           macbook12-tweaks
 Version:        1.2
-Release:        4%{?dist}
+Release:        5%{?dist}
 Summary:        Independent hardware fixes for MacBook10,1
-# The original scripts have no declared license.
-License:        LicenseRef-MacBook12-Tweaks
+License:        MIT
 Source0:        macbook12-nvme
 Source1:        macbook12-nvme.service
 Source2:        macbook12-wifi-suspend
 Source3:        macbook12-wifi-recovery.service
 Source4:        90-facetimehd-late-load.conf
+Source5:        LICENSE
+Source6:        LICENSE.omarchy
 BuildArch:      noarch
 
 %description
@@ -34,7 +35,6 @@ The driver and firmware are supplied separately.
 
 %package -n macbook12-wifi-suspend
 Summary:        Apple BCM4350 suspend and resume recovery
-License:        LicenseRef-MacBook12-Tweaks AND MIT
 Requires:       bash coreutils systemd
 
 %description -n macbook12-wifi-suspend
@@ -43,30 +43,7 @@ kernels. This package can be installed independently of the Wi-Fi akmod.
 
 %prep
 %setup -q -T -c
-# Wi-Fi recovery adapts Omarchy PR 7333 (09fa041d) by Jared Ogden and
-# contributors, building on Jake Pillai's PR 7180. Keep the upstream MIT notice.
-cat > LICENSE.omarchy <<'MIT'
-Copyright (c) David Heinemeier Hansson
-
-Permission is hereby granted, free of charge, to any person obtaining
-a copy of this software and associated documentation files (the
-"Software"), to deal in the Software without restriction, including
-without limitation the rights to use, copy, modify, merge, publish,
-distribute, sublicense, and/or sell copies of the Software, and to
-permit persons to whom the Software is furnished to do so, subject to
-the following conditions:
-
-The above copyright notice and this permission notice shall be
-included in all copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
-EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
-MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND
-NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE
-LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
-OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION
-WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
-MIT
+cp -p %{SOURCE5} %{SOURCE6} .
 
 %install
 install -d %{buildroot}%{tools}
@@ -94,15 +71,18 @@ if [ "$1" = 0 ] && [ -s /run/macbook12-wifi-suspend.device ]; then
 fi
 
 %files -n macbook12-nvme
+%license LICENSE
 %dir %{tools}
 %{tools}/macbook12-nvme
 %{units}/macbook12-nvme.service
 %{units}/multi-user.target.wants/macbook12-nvme.service
 
 %files -n macbook12-camera-config
+%license LICENSE
 %{_prefix}/lib/dracut/dracut.conf.d/90-facetimehd-late-load.conf
 
 %files -n macbook12-wifi-suspend
+%license LICENSE
 %license LICENSE.omarchy
 %dir %{tools}
 %{tools}/macbook12-wifi-suspend
@@ -111,6 +91,9 @@ fi
 %{units}/systemd-suspend.service.wants/macbook12-wifi-recovery.service
 
 %changelog
+* Sun Dec 27 2026 Ludo Hirst - 1.2-5
+- License the tweaks under MIT and ship the license with each package.
+
 * Sun Dec 27 2026 Ludo Hirst - 1.2-4
 - Package the five source files directly and keep the Omarchy notice with Wi-Fi recovery.
 

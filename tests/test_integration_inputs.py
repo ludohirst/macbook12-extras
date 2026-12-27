@@ -84,6 +84,20 @@ class IntegrationInputsTest(unittest.TestCase):
             self.collect(fresh=True, publish=True)
         self.assertFalse((self.root / "dist/publish").exists())
 
+    def test_publisher_stages_verified_noarch_rpm(self):
+        settings = self.root / "publish.env"
+        self.env["GITHUB_ENV"] = str(settings)
+        self.env["EXPECTED_SRPMS"] = json.dumps({"fix": self.source_digest})
+        job = {"project": "owner/testing", "chroot": "fedora-45-x86_64", "packages": {
+            "fix": {"source": "fix", "arch": "noarch", "install": ["fix"]}}}
+        with patch("scripts.ci.integration_inputs.publication", return_value=job):
+            self.collect(fresh=True, publish=True)
+        target = self.root / "dist/publish"
+        self.assertEqual((target / "fix-1-2.fc45.src.rpm").read_bytes(), self.payload[self.srpm])
+        self.assertEqual((target / "plan").read_text(),
+                         f"fix fix fix-1-2.fc45.src.rpm {self.source_digest} noarch fix\n")
+        self.assertEqual(settings.read_text(), "PROJECT=owner/testing\nCHROOT=fedora-45-x86_64\n")
+
     def test_publication_stages_only_selected_verified_drivers(self):
         target = self.root / "dist/publish"
         drivers = {"camera": self.package / "sensor-kmod-1-2.fc45.src.rpm",

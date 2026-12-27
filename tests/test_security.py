@@ -20,8 +20,12 @@ class SecurityPolicy(unittest.TestCase):
         job, = config["jobs"]
         self.assertEqual(job["job"], "copr_build")
         self.assertEqual(job["trigger"], "ignore")
-        plan = publication(Path("."), discover(Path(".")))
+        packages = discover(Path("."))
+        plan = publication(Path("."), packages)
         self.assertEqual(list(plan["packages"]), job["packages"])
+        for package in packages:
+            if package["id"] in job["packages"]:
+                self.assertEqual(plan["packages"][package["id"]]["install"], package["binaries"])
         self.assertEqual(plan["project"], "ludohirst/macbook12-extras-testing")
         self.assertEqual(plan["chroot"], "fedora-45-x86_64")
         workflow = yaml.load(Path(".github/workflows/fedora45.yml").read_text(), Loader=yaml.BaseLoader)

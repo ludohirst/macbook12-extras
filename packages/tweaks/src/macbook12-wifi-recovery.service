@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 [Unit]
 Description=Reset MacBook BCM4350 Wi-Fi around suspend
 Before=systemd-suspend.service

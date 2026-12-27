@@ -69,14 +69,14 @@ def download(base, item, directory, expected):
                 output.write(bundle.read(name))
 
 
-def stage_sources(root, selection, drivers, digests):
-    if not selection or not selection.keys() <= drivers.keys() & digests.keys():
-        raise ValueError("Missing verified driver sources for publication")
+def stage_sources(root, selection, sources, digests):
+    if not selection or not selection.keys() <= sources.keys() & digests.keys():
+        raise ValueError("Missing verified sources for publication")
     target = root / "dist/publish"
     target.mkdir(parents=True)
     with (target / "plan").open("x") as plan:
         for name, package in selection.items():
-            source = drivers[name]
+            source = sources[name]
             source.rename(target / source.name)
             print(name, package["source"], source.name, digests[name],
                   package["arch"], *package["install"], file=plan)
@@ -89,7 +89,7 @@ def collect(root, output, env, *, publish=False):
     packages = discover(root)
     if set(selected) != {p["id"] for p in packages}:
         raise ValueError("Build plan does not cover the current package manifest")
-    summary, digests, drivers = [], {}, {}
+    summary, digests, sources = [], {}, {}
     for package in packages:
         name = package["id"]
         expected = inputs(root, package)
@@ -107,8 +107,7 @@ def collect(root, output, env, *, publish=False):
             directory.rename(output / name)
         source = verified["srpm"]
         digests[name] = verified["sha256"][source]
-        if package["type"] == "akmod":
-            drivers[name] = output / name / source
+        sources[name] = output / name / source
         summary.append(
             f"### Verified {name} RPMs\n"
             f'- Run {choice["run"]}, revision `{commit}`\n'
@@ -118,7 +117,7 @@ def collect(root, output, env, *, publish=False):
         if json.loads(env["EXPECTED_SRPMS"]) != digests:
             raise ValueError("SRPMs differ from the verified integration run")
         job = publication(root, packages)
-        stage_sources(root, job["packages"], drivers, digests)
+        stage_sources(root, job["packages"], sources, digests)
         with open(env["GITHUB_ENV"], "a") as settings:
             print(f'PROJECT={job["project"]}', file=settings)
             print(f'CHROOT={job["chroot"]}', file=settings)

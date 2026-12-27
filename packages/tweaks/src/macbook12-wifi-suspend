@@ -1,5 +1,7 @@
 #!/usr/bin/bash
+# SPDX-License-Identifier: MIT
 # MacBook10,1 adaptation of https://github.com/omacom/omarchy/pull/7333 (09fa041d)
+# by Jared Ogden and contributors, based on Jake Pillai's PR 7180. See LICENSE.omarchy.
 set -euo pipefail
 
 driver=/sys/bus/pci/drivers/brcmfmac

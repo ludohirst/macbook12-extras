@@ -54,6 +54,27 @@ class CoprTest(unittest.TestCase):
         self.assertEqual(copr.plan(PROJECT, CHROOT), "audio,wifi")
         self.build.assert_not_called()
 
+    def test_publish_only_new_noarch_tweaks(self):
+        source = self.root / "macbook12-tweaks-1.0-9.fc45.src.rpm"
+        source.write_text("tweaks")
+        with self.plan.open("a") as stream:
+            print("tweaks macbook12-tweaks", source.name, hashlib.sha256(source.read_bytes()).hexdigest(),
+                  "noarch macbook12-nvme macbook12-camera-config macbook12-wifi-suspend", file=stream)
+        entries, results = [], []
+        for idx, package in enumerate((AUDIO, "macbook12-wifi-kmod")):
+            build = {"id": idx + 1, "state": "succeeded", "chroots": [CHROOT]}
+            entries.append({"name": package, "builds": {"latest": build, "latest_succeeded": build}})
+            results.append({CHROOT: {"packages": [{"arch": "src", "name": package, "epoch": None,
+                                                  "version": "1.0", "release": "9.fc45"}]}})
+        self.api.side_effect = [{"items": entries}, *results]
+        self.assertEqual(copr.plan(PROJECT, CHROOT), "tweaks")
+        self.build.return_value = Mock(stdout="", returncode=0)
+        with patch("sys.stdin", io.StringIO(CONFIG)), patch("sys.stdout", io.StringIO()), \
+                patch.object(copr, "credential", return_value=CONFIG):
+            copr.submit(PROJECT, CHROOT, "tweaks")
+        self.build.assert_called_once()
+        self.assertEqual(self.build.call_args.args[0][-1], source)
+
     def test_retry_after_partial_success(self):
         self.existing(state="failed")
         self.assertEqual(copr.plan(PROJECT, CHROOT), "wifi")

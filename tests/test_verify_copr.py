@@ -15,12 +15,20 @@ class VerifyCoprTest(unittest.TestCase):
         self.plan = self.root / "plan"
         self.audio = self.driver("audio", "macbook12-audio", "0.1-9.fc45")
         self.wifi = self.driver("wifi", "macbook12-wifi", "1.0-6.fc45")
-        self.plan.write_text(self.audio + self.wifi)
+        tweaks = self.root / "macbook12-tweaks-1.2-5.fc45.src.rpm"
+        tweaks.write_text("macbook12-tweaks 1 0:1.2-5.fc45\n")
+        digest = hashlib.sha256(tweaks.read_bytes()).hexdigest()
+        self.plan.write_text(self.audio + self.wifi +
+                             f"tweaks macbook12-tweaks {tweaks.name} {digest} noarch "
+                             "macbook12-nvme macbook12-camera-config macbook12-wifi-suspend\n")
         self.commands = self.root / "commands"
         self.installed = self.root / "installed"
         self.installed.write_text(
             "macbook12-audio-0:0.1-9.fc45.x86_64\nakmod-macbook12-audio-0:0.1-9.fc45.x86_64\n"
             "macbook12-wifi-0:1.0-6.fc45.x86_64\nakmod-macbook12-wifi-0:1.0-6.fc45.x86_64\n"
+            "kmod-macbook12-audio-0:0.1-9.fc45.x86_64\nkmod-macbook12-wifi-0:1.0-6.fc45.x86_64\n"
+            "macbook12-nvme-0:1.2-5.fc45.noarch\nmacbook12-camera-config-0:1.2-5.fc45.noarch\n"
+            "macbook12-wifi-suspend-0:1.2-5.fc45.noarch\n"
         )
         self.available = self.root / "available"
         self.available.write_text(self.installed.read_text())
@@ -42,7 +50,7 @@ fi""",
         srpm = self.root / f"{base}-kmod-{version}.src.rpm"
         srpm.write_text(header or f"{base}-kmod 1 0:{version}\n")
         digest = hashlib.sha256(srpm.read_bytes()).hexdigest()
-        return f"{ident} {base}-kmod {srpm.name} {digest} x86_64 akmod-{base} {base}\n"
+        return f"{ident} {base}-kmod {srpm.name} {digest} x86_64 akmod-{base} {base} kmod-{base}\n"
 
     def verify(self):
         return subprocess.run(
@@ -56,6 +64,7 @@ fi""",
         self.assertEqual(run.returncode, 0, run.stderr)
         calls = self.commands.read_text()
         self.assertEqual(calls.count("repoquery"), 2)
+        self.assertIn("--arch=x86_64,noarch", calls)
         self.assertIn("copr enable owner/project fedora-45-x86_64", calls)
         install, = [line for line in calls.splitlines() if "--from-repo" in line]
         self.assertIn("--from-repo=copr:copr.fedorainfracloud.org:owner:project", install)
@@ -66,12 +75,13 @@ fi""",
 
     def test_only_selected_driver_with_unrelated_id(self):
         self.plan.write_text(self.driver("camera", "facetimehd", "2.0-1.fc45"))
-        self.installed.write_text("facetimehd-0:2.0-1.fc45.x86_64\nakmod-facetimehd-0:2.0-1.fc45.x86_64\n")
+        self.installed.write_text("facetimehd-0:2.0-1.fc45.x86_64\nakmod-facetimehd-0:2.0-1.fc45.x86_64\n"
+                                  "kmod-facetimehd-0:2.0-1.fc45.x86_64\n")
         self.available.write_text(self.installed.read_text())
         run = self.verify()
         self.assertEqual(run.returncode, 0, run.stderr)
         calls = self.commands.read_text()
-        self.assertIn(".includepkgs=akmod-facetimehd,facetimehd ", calls)
+        self.assertIn(".includepkgs=akmod-facetimehd,facetimehd,kmod-facetimehd ", calls)
         self.assertNotIn("macbook12-", calls)
 
     def test_bad_plan_or_source_stops_before_dnf(self):
@@ -93,6 +103,14 @@ fi""",
         self.available.write_text(self.available.read_text().replace("6.fc45", "5.fc45"))
         self.assertNotEqual(self.verify().returncode, 0)
         self.assertNotIn("--from-repo", self.commands.read_text())
+
+    def test_missing_tweak_or_metapackage_never_installs(self):
+        for name in ("macbook12-wifi-suspend", "kmod-macbook12-audio"):
+            with self.subTest(name=name):
+                self.available.write_text("".join(line for line in self.installed.read_text().splitlines(True)
+                                                  if not line.startswith(name + "-")))
+                self.assertNotEqual(self.verify().returncode, 0)
+                self.assertNotIn("--from-repo", self.commands.read_text())
 
     def test_missing_installed_rpm_fails(self):
         self.installed.write_text("")

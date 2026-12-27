@@ -1,4 +1,5 @@
 #!/usr/bin/bash
+# SPDX-License-Identifier: MIT
 # Never write to a PCI slot based on its address alone.
 set -euo pipefail
 pci=/sys/bus/pci/devices/0000:01:00.0

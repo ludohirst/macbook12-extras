@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""Compare verified driver SRPMs with COPR and submit only new versions."""
+"""Compare verified SRPMs with COPR and submit only new versions."""
 
 import configparser
 import hashlib
@@ -47,12 +47,14 @@ def candidates(chroot):
     result = {}
     packages = set()
     for row in plan.read_text().splitlines():
-        driver, package, filename, digest, arch, akmod, common = row.split()
-        if (driver in result or package in packages or arch != chroot.rsplit("-", 1)[-1]
-                or not all(re.fullmatch(r"[a-z0-9][a-z0-9_-]*", s) for s in (driver, package, akmod, common))):
+        key, package, filename, digest, arch, *binaries = row.split()
+        if (key in result or package in packages or not binaries
+                or arch not in (chroot.rsplit("-", 1)[-1], "noarch")
+                or (arch == "noarch" and package.endswith("-kmod"))
+                or not all(re.fullmatch(r"[a-z0-9][a-z0-9_-]*", s) for s in (key, package, *binaries))):
             raise ValueError("Invalid or duplicate publication entry")
         path, evr = candidate(package, filename, digest)
-        result[driver] = (package, path, evr)
+        result[key] = (package, path, evr)
         packages.add(package)
     if not result:
         raise ValueError("Empty publication plan")
@@ -83,13 +85,13 @@ def plan(project, chroot):
                  with_latest_build="true", with_latest_succeeded_build="true")
     packages = {p["name"]: p for p in result["items"]}
     upload = []
-    for driver, (package, _, evr) in verified.items():
+    for key, (package, _, evr) in verified.items():
         old = published(packages[package], chroot) if package in packages else None
         comparison = rpm.labelCompare(evr, old) if old else 1
         if comparison < 0:
             raise ValueError(f"Refusing downgrade of {package} from {old} to {evr}")
         if comparison > 0:
-            upload.append(driver)
+            upload.append(key)
         decision = "submit" if comparison else "already built"
         print(f"{package}: tested {evr}, published {old}, {decision}", file=sys.stderr)
     return ",".join(upload)
@@ -120,24 +122,24 @@ def credential(raw, owner):
 
 def submit(project, chroot, selected):
     verified = candidates(chroot)
-    drivers = selected.split(",")
-    if not set(drivers) <= verified.keys() or len(set(drivers)) != len(drivers):
+    keys = selected.split(",")
+    if not set(keys) <= verified.keys() or len(set(keys)) != len(keys):
         raise ValueError("Invalid COPR upload selection")
     with NamedTemporaryFile(mode="w") as config:
         config.write(credential(sys.stdin.read(), project.split("/")[0]))
         config.flush()
         failed = []
-        for driver in drivers:
-            print(f"Submitting {driver} to {project}", flush=True)
+        for key in keys:
+            print(f"Submitting {key} to {project}", flush=True)
             result = subprocess.run(
-                ["copr-cli", "--config", config.name, "build", "--chroot", chroot, project, verified[driver][1]],
+                ["copr-cli", "--config", config.name, "build", "--chroot", chroot, project, verified[key][1]],
                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=900,
             )
             match = re.search(r"Created builds: (\d+)", result.stdout)
             if match:
-                print(f'{driver}: {BASE}/coprs/build/{match[1]}/', flush=True)
+                print(f'{key}: {BASE}/coprs/build/{match[1]}/', flush=True)
             if result.returncode:
-                failed.append(driver)
+                failed.append(key)
         if failed:
             raise SystemExit(f"COPR submission or build failed for {failed}. Check {BASE}/coprs/{project}/builds/")
 

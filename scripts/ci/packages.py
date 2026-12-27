@@ -115,14 +115,14 @@ def publication(root, packages):
     names = job.get("packages")
     if not isinstance(names, list) or not names:
         raise ValueError("Explicitly select at least one package for publication")
-    drivers = {p["id"]: p for p in packages if p["type"] == "akmod"}
+    inventory = {p["id"]: p for p in packages}
     selected = {}
     for name in names:
-        if identifier(name) not in drivers or name in selected:
-            raise ValueError(f"Expected a unique registered akmod, got {name!r}")
-        package = drivers[name]
+        if identifier(name) not in inventory or name in selected:
+            raise ValueError(f"Expected a unique registered package, got {name!r}")
+        package = inventory[name]
         selected[name] = {"source": Path(package["spec"]).stem, "arch": package["arch"],
-                          "install": package["binaries"][:2]}
+                          "install": package["binaries"]}
     return {"project": f'{job["owner"]}/{job["project"]}', "chroot": job["targets"][0],
             "packages": selected}
 

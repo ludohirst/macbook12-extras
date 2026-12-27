@@ -259,7 +259,7 @@ jobs:
           echo 'Offline installation and independent removal passed for both drivers and all tweaks.' >> "$GITHUB_STEP_SUMMARY"
 
   publish:
-    name: Publish verified drivers to COPR testing
+    name: Publish verified packages to COPR testing
     needs: [plan, integration]
     if: >-
       !cancelled() && needs.integration.result == 'success' &&

@@ -38,23 +38,25 @@ class ManifestTest(unittest.TestCase):
         (self.root / ".packit.yaml").write_text(yaml.safe_dump({"packages": self.packages, "jobs": jobs or []}))
         return discover(self.root)
 
-    def test_publication_requires_explicit_driver_selection(self):
+    def test_publication_requires_explicit_package_selection(self):
         self.add("second", "network-kmod", MODULE_NAME="wifi")
         self.add("camera", "sensor-kmod", MODULE_NAME="sensor")
-        self.add("fix", "profiles").write_text("%files\n")
+        self.add("fix", "profiles").write_text("BuildArch: noarch\n%files -n one\n%files -n two\n%files -n three\n")
         ids = ["second", "first"]
-        for names in (ids, ids + ["camera"]):
+        for names in (ids, ids + ["camera", "fix"]):
             packages = self.matrix([self.job | {"packages": names}])
             plan = publication(self.root, packages)
             self.assertEqual(list(plan["packages"]), names)
         self.assertEqual(plan["packages"]["camera"], {
-            "source": "sensor-kmod", "arch": "x86_64", "install": ["akmod-sensor", "sensor"]})
+            "source": "sensor-kmod", "arch": "x86_64", "install": ["akmod-sensor", "sensor", "kmod-sensor"]})
+        self.assertEqual(plan["packages"]["fix"], {
+            "source": "profiles", "arch": "noarch", "install": ["one", "two", "three"]})
 
     def test_invalid_publication(self):
         self.add("fix", "profiles").write_text("%files\n")
         invalid = [[], [self.job, self.job], [None]]
         for key, values in {
-            "packages": [None, [], "first", ["first", "first"], ["unknown"], ["first", "fix"], [{}]],
+            "packages": [None, [], "first", ["first", "first"], ["unknown"], ["first", "missing"], [{}]],
             "job": ["tests"], "branch": ["dev"], "trigger": ["commit"],
             "owner": ["other"], "project": ["macbook12-extras"],
             "targets": [["fedora-45-x86_64", "other"], ["fedora-44-x86_64"]],

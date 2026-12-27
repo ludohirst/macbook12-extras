@@ -43,13 +43,21 @@ for name in macbook12-{nvme,wifi-suspend,camera-config}; do
     dnf -y --nogpgcheck --disablerepo='*' --setopt=install_weak_deps=False install "$1/$name"-*.noarch.rpm
     rpm -V "$name"
     test ! -e /etc/macbook12-tweaks
+    test "$(rpm -q --qf '%{LICENSE}' "$name")" = MIT
+    expected=(LICENSE)
+    if [[ $name == macbook12-wifi-suspend ]]; then expected+=(LICENSE.omarchy); fi
+    mapfile -t licenses < <(rpm -q --licensefiles "$name")
+    [[ ${licenses[*]##*/} == "${expected[*]}" ]]
+    for path in "${licenses[@]}"; do
+        verify_owner "$path"
+        cmp "$path" "${path##*/}"
+    done
     case $name in
         macbook12-nvme)
             verify_service macbook12-nvme multi-user.target macbook12-nvme
             ;;
         macbook12-wifi-suspend)
             verify_service macbook12-wifi-recovery systemd-suspend.service macbook12-wifi-suspend
-            rpm -q --licensefiles "$name" | grep -E '/LICENSE\.omarchy$'
             # Simulate a pending wake without invoking either hardware helper.
             state=/run/macbook12-wifi-suspend.device
             [[ ! -e $state && ! -L $state ]]

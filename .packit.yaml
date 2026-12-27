@@ -35,7 +35,7 @@ srpm_build_deps:
 jobs:
   - job: copr_build
     trigger: ignore  # GitHub Actions submits the tested SRPMs directly.
-    packages: [audio, wifi]
+    packages: [audio, wifi, tweaks]
     branch: main
     owner: ludohirst
     project: macbook12-extras-testing

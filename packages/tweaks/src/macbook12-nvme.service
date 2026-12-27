@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 [Unit]
 Description=Disable D3cold for the MacBook10,1 Apple SSD
 ConditionPathExists=/sys/bus/pci/devices/0000:01:00.0/d3cold_allowed
