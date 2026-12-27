@@ -1,0 +1,227 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+import datetime as dt
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+import yaml
+
+from scripts.ci.packages import discover
+from scripts.ci.fingerprint import WORKFLOW, build_plan, fingerprint, inputs, plan, quick_only
+
+
+class InputTest(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+        subprocess.run(["git", "init", "-q", self.root], check=True)
+        self.config = {"packages": {}, "jobs": []}
+        for name in ("audio", "wifi"):
+            self.config["packages"][name] = {
+                "paths": [f"packages/{name}"], "downstream_package_name": f"{name}-kmod",
+                "env": {"MODULE_NAME": name},
+            }
+            directory = self.root / "packages" / name
+            (directory / "src").mkdir(parents=True)
+            (directory / f"{name}-kmod.spec").touch()
+            (directory / "src/sources.lock").touch()
+            (self.root / "tests" / name).mkdir(parents=True)
+            (self.root / "tests" / name / "build-target.sh").touch()
+        self.targets = self.root / "dist/targets/kernels.txt"
+        self.targets.parent.mkdir(parents=True)
+        self.targets.write_text("7.2.11-300.fc45.x86_64\n7.3.11-300.fc45.x86_64\n")
+        self.original = self.digest()
+
+    def digest(self, index=0):
+        (self.root / ".packit.yaml").write_text(yaml.safe_dump(self.config))
+        return fingerprint(inputs(self.root, discover(self.root)[index]))
+
+    def test_ignore_other_packages_and_their_tests(self):
+        (self.root / "packages/wifi/src/sources.lock").write_text("new pin")
+        self.config["packages"]["wifi"]["env"]["MODULE_NAME"] = "changed"
+        (self.root / "tests/wifi/install.sh").touch()
+        self.assertEqual(self.original, self.digest())
+
+    def test_shared_packit_settings_affect_all_packages(self):
+        wifi = self.digest(1)
+        self.config["srpm_build_deps"] = ["kmodtool"]
+        self.assertNotEqual(self.original, self.digest())
+        self.assertNotEqual(wifi, self.digest(1))
+
+    def test_include_package_contents_modes_and_shared_infrastructure(self):
+        for name in ("packages/audio/src/sources.lock", "tests/audio/install.sh",
+                     "packages/audio/audio-kmod.spec", "scripts/build/kernel-cache.sh",
+                     "scripts/ci/packages.py", "scripts/ci/artifacts.py", "containers/fedora45/Dockerfile",
+                     "containers/packit/Dockerfile", WORKFLOW):
+            with self.subTest(name=name):
+                path = self.root / name
+                path.parent.mkdir(exist_ok=True, parents=True)
+                before = self.digest()
+                path.write_text("change")
+                after = self.digest()
+                self.assertNotEqual(before, after)
+                path.chmod(0o755)
+                self.assertNotEqual(after, self.digest())
+
+    def test_driver_source_preparation(self):
+        for script, affected in (("scripts/ci/driver-sources.sh", (0, 1)),
+                                 ("scripts/ci/build-test-image.sh", (0, 1)),
+                                 ("scripts/ci/audit.sh", (0, 1)),
+                                 (".gitleaks.toml", (0, 1)),
+                                 ("containers/audit/Dockerfile", (0, 1)),
+                                 ("scripts/upstream/audio-sources.sh", (0,)),
+                                 ("scripts/upstream/wifi.sh", (1,))):
+            path = self.root / script
+            path.parent.mkdir(exist_ok=True, parents=True)
+            before = [self.digest(i) for i in range(2)]
+            path.touch()
+            changed = tuple(i for i in range(2) if before[i] != self.digest(i))
+            self.assertEqual(changed, affected, script)
+
+    def test_rpm_does_not_require_or_track_kernels(self):
+        self.config["packages"]["audio"] = {"paths": ["packages/audio"], "downstream_package_name": "profiles"}
+        (self.root / "packages/audio/audio-kmod.spec").unlink()
+        (self.root / "packages/audio/profiles.spec").write_text("BuildArch: noarch\n%files\n")
+        for path in ("dependencies.txt", "install.sh"):
+            (self.root / "tests/audio" / path).touch()
+        before = self.digest()
+        self.targets.unlink()
+        (self.root / "scripts/ci").mkdir(parents=True)
+        (self.root / "scripts/ci/build-test-image.sh").touch()
+        self.assertEqual(before, self.digest())
+        self.assertEqual(inputs(self.root, discover(self.root)[0])["kernels"], [])
+        (self.root / "tests/audio/dependencies.txt").write_text("systemd")
+        self.assertNotEqual(before, self.digest())
+
+    def test_unrelated_checks_do_not_recompile_drivers(self):
+        for name in ("tests/diagnostics.sh", "Justfile", "scripts/ci/integration.sh", "tools/check.sh"):
+            path = self.root / name
+            path.parent.mkdir(exist_ok=True, parents=True)
+            path.touch()
+        self.assertEqual(self.original, self.digest())
+
+    def test_plan_only_schedules_missing_builds(self):
+        env = dict(GITHUB_RUN_ID="101", GITHUB_SERVER_URL="https://github.com", GITHUB_REPOSITORY="o/r")
+        prior = {"run": 40, "id": 1001}
+        with patch("scripts.ci.fingerprint.plan", side_effect=[(prior, ""), (None, "new inputs")]):
+            matrix, selected = build_plan(self.root, env)
+        self.assertEqual([row["id"] for row in matrix], ["wifi"])
+        self.assertEqual(selected["audio"]["id"], 1001)
+        self.assertEqual(selected["wifi"]["run"], 101)
+        self.assertEqual(selected["wifi"]["name"], matrix[0]["artifact"])
+
+    def test_schedule_reuses_same_kernel_pair_and_builds_changed_pair(self):
+        env = dict(GITHUB_EVENT_NAME="schedule", GITHUB_RUN_ID="101", GITHUB_SERVER_URL="https://github.com",
+                   GITHUB_REPOSITORY="o/r")
+        with patch("scripts.ci.fingerprint.plan", return_value=(None, "first build")):
+            _, previous = build_plan(self.root, env | {"GITHUB_RUN_ID": "100"})
+        names = {entry["name"] for entry in previous.values()}
+
+        def lookup(name, env):
+            return ({"run": 100}, "") if name in names else (None, "new inputs")
+
+        with patch("scripts.ci.fingerprint.plan", side_effect=lookup):
+            self.assertEqual(build_plan(self.root, env)[0], [])
+            self.targets.write_text("7.2.11-300.fc45.x86_64\n7.3.12-300.fc45.x86_64\n")
+            matrix, _ = build_plan(self.root, env)
+            self.assertEqual([row["id"] for row in matrix], ["audio", "wifi"])
+
+    def test_quick_checks_only_for_an_entirely_safe_diff(self):
+        env = {"GITHUB_EVENT_NAME": "push", "BASE_SHA": "a"*40}
+        with patch("subprocess.run") as diff:
+            diff.return_value.returncode = 0
+            diff.return_value.stdout = "README.txt\0tests/diagnostics.sh\0"
+            self.assertTrue(quick_only(self.root, env))
+            self.assertFalse(quick_only(self.root, env | {"GITHUB_EVENT_NAME": "workflow_dispatch"}))
+            self.assertFalse(quick_only(self.root, env | {"GITHUB_EVENT_NAME": "schedule"}))
+            diff.return_value.returncode = 128
+            self.assertFalse(quick_only(self.root, env))
+            diff.return_value.returncode = 0
+            diff.return_value.stdout += "packages/audio/audio-kmod.spec\0"
+            self.assertFalse(quick_only(self.root, env))
+
+    def test_include_target_config_and_kernel_pair(self):
+        env = self.config["packages"]["audio"]["env"]
+        env["KERNEL_BUILD"] = "per-kernel"
+        self.assertNotEqual(self.digest(), self.original)
+        del env["KERNEL_BUILD"]
+        env["MODULE_NAME"] = "changed"
+        self.assertNotEqual(self.digest(), self.original)
+        env["MODULE_NAME"] = "audio"
+        self.targets.write_text("7.2.11-300.fc45.x86_64\n7.3.12-300.fc45.x86_64\n")
+        self.assertNotEqual(self.digest(), self.original)
+        self.targets.write_text("7.2.11-300.fc45.x86_64\n")
+        with self.assertRaises(ValueError):
+            self.digest()
+
+
+class BuildDecisionTest(unittest.TestCase):
+    def setUp(self):
+        self.env = dict(GITHUB_REF="refs/heads/main", GITHUB_EVENT_NAME="push", GITHUB_RUN_ID="42",
+                        GITHUB_RUN_ATTEMPT="1", GITHUB_REPOSITORY="owner/repo", GITHUB_REPOSITORY_ID="11")
+        now = dt.datetime.now(dt.timezone.utc)
+        self.artifact = dict(id=1001, name="expected", expired=False, size_in_bytes=100, digest="sha256:" + "a"*64,
+                             created_at=(now - dt.timedelta(days=1)).isoformat(),
+                             expires_at=(now + dt.timedelta(days=6)).isoformat(),
+                             workflow_run=dict(id=40, repository_id=11, head_repository_id=11,
+                                               head_sha="old", head_branch="main"))
+        self.run = dict(id=40, head_sha="old", path=WORKFLOW, head_branch="main",
+                        head_repository={"id": 11}, status="completed", conclusion="success", event="push")
+        self.choice = {"run": 40, "id": 1001, "commit": "old", "digest": self.artifact["digest"]}
+
+    def previous(self, artifact=None, run=None, newer=None):
+        runs = [newer] if newer else []
+        runs.append(self.run | (run or {}))
+        replies = [{"artifacts": [self.artifact | (artifact or {})]}, {"workflow_runs": runs}]
+        with patch("scripts.ci.fingerprint.api", side_effect=replies):
+            return plan("expected", self.env)[0]
+
+    def test_reuse_verified_main_without_extending_age(self):
+        skipped = self.run | {"id": 41, "head_sha": "docs-only"}
+        self.assertEqual(self.previous(newer=skipped), self.choice)
+        self.assertIsNone(self.previous(newer=skipped | {"conclusion": "failure"}))
+        self.assertIsNone(self.previous(artifact={"created_at": "2000-01-01T00:00:00Z"}))
+
+    def test_force_untrusted_bases_and_reruns_always_build(self):
+        with patch("scripts.ci.fingerprint.api") as api:
+            for override in ({"GITHUB_EVENT_NAME": "pull_request"}, {"GITHUB_REF": "refs/heads/test"},
+                             {"FORCE_BUILD": "true"}, {"GITHUB_RUN_ATTEMPT": "2"}):
+                self.assertIsNone(plan("expected", self.env | override)[0])
+            api.assert_not_called()
+
+    def test_schedule_can_supply_and_consume_only_on_main(self):
+        self.assertEqual(self.previous(run={"event": "schedule"}), self.choice)
+        self.assertIsNone(self.previous(run={"event": "schedule", "head_branch": "test"}))
+        self.env.update(GITHUB_EVENT_NAME="schedule")
+        self.assertEqual(self.previous(), self.choice)
+        stale = dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=7)
+        self.assertIsNone(self.previous(artifact={"created_at": stale.isoformat()}))
+        failed = self.run | {"id": 41, "event": "schedule", "conclusion": "failure"}
+        self.assertIsNone(self.previous(newer=failed))
+        self.env.update(GITHUB_REF="refs/heads/test")
+        self.assertIsNone(self.previous())
+
+    def test_pr_can_only_reuse_successful_main_outputs(self):
+        self.env.update(GITHUB_EVENT_NAME="pull_request", GITHUB_BASE_REF="main", GITHUB_REF="refs/pull/7/merge")
+        self.assertEqual(self.previous(), self.choice)
+        self.assertIsNone(self.previous(run={"event": "pull_request"}))
+
+    def test_ignore_invalid_artifacts_and_untrusted_runs(self):
+        for change in ({"name": "other"}, {"expired": True}, {"size_in_bytes": 0},
+                       {"digest": None}, {"digest": "sha256:incomplete"},
+                       {"created_at": "2999-01-01T00:00:00Z"}, {"expires_at": "2000-01-01T00:00:00Z"},
+                       {"workflow_run": self.artifact["workflow_run"] | {"head_repository_id": 99}}):
+            self.assertIsNone(self.previous(artifact=change), change)
+        for change in ({"path": "other"}, {"event": "pull_request"}, {"head_branch": "feature"},
+                       {"head_repository": {"id": 99}}, {"head_sha": "different"},
+                       {"conclusion": "cancelled"}, {"status": "in_progress"}):
+            self.assertIsNone(self.previous(run=change), change)
+
+    def test_missing_or_broken_history_requires_build(self):
+        with patch("scripts.ci.fingerprint.api", side_effect=[
+                {"artifacts": []}, {}, {"artifacts": [None]}, subprocess.TimeoutExpired("gh", 20)]):
+            for _ in range(4):
+                self.assertIsNone(plan("expected", self.env)[0])

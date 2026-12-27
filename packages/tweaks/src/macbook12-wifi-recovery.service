@@ -1,0 +1,22 @@
+[Unit]
+Description=Reset MacBook BCM4350 Wi-Fi around suspend
+Before=systemd-suspend.service
+StopWhenUnneeded=yes
+RefuseManualStart=yes
+ConditionPathExists=/sys/bus/pci/drivers/brcmfmac
+ConditionPathExists=!/etc/systemd/system/macbook12-wifi-suspend.service
+ConditionPathExists=!/etc/macbook12-tweaks/wifi-suspend.disabled
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+NoNewPrivileges=yes
+ProtectHome=yes
+PrivateTmp=yes
+ProtectSystem=full
+ExecCondition=/usr/libexec/macbook12-tweaks/macbook12-wifi-suspend check
+ExecStart=/usr/libexec/macbook12-tweaks/macbook12-wifi-suspend pre
+# Also recover if the pre-suspend step fails or times out.
+ExecStopPost=/usr/libexec/macbook12-tweaks/macbook12-wifi-suspend post
+TimeoutStartSec=10s
+TimeoutStopSec=30s

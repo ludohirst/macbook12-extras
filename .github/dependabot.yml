@@ -1,0 +1,39 @@
+version: 2
+registries:
+  chainguard:
+    type: docker-registry
+    url: https://cgr.dev
+    username: ""
+    password: ""
+  fedora:
+    type: docker-registry
+    url: https://registry.fedoraproject.org
+    # Dependabot requires empty credentials for anonymous access.
+    username: ""
+    password: ""
+
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+
+  - package-ecosystem: docker
+    # Dependabot's proxy needs both registries listed.
+    registries:
+      - chainguard
+      - fedora
+    directories:
+      - /containers/fedora45
+      - /containers/packit
+      - /containers/audit
+      - /containers/grype
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    ignore:
+      - dependency-name: fedora
+        versions: ["> 45", "< 45"]

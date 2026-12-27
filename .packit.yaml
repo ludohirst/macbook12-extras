@@ -1,0 +1,42 @@
+packages:
+  audio:
+    paths: [packages/audio]
+    downstream_package_name: macbook12-audio-kmod
+    env:
+      MODULE_NAME: snd-hda-codec-cs420x
+  wifi:
+    paths: [packages/wifi]
+    downstream_package_name: macbook12-wifi-kmod
+    env:
+      MODULE_NAME: brcmfmac
+      KERNEL_BUILD: per-kernel
+  tweaks:
+    paths: [packages/tweaks]
+    downstream_package_name: macbook12-tweaks
+
+preserve_spec: true
+actions:
+  create-archive: bash ../../scripts/build/packit-sources.sh
+  # The CLI overrides preserve_spec unless --preserve-spec is passed.
+  fix-spec-file: /usr/bin/true
+srpm_build_deps:
+  - kmodtool
+  - distribution-gpg-keys
+  - curl
+  - cpio
+  - tar
+  - xz
+  - diffutils
+  - git-core
+  - gawk
+  - grep
+  - sed
+
+jobs:
+  - job: copr_build
+    trigger: ignore  # COPR publishing is disabled.
+    packages: [audio, wifi]
+    branch: main
+    owner: ludohirst
+    project: macbook12-extras-testing
+    targets: [fedora-45-x86_64]

@@ -1,0 +1,63 @@
+name: Preview upstream audio update
+
+on:
+  schedule:
+    - cron: '17 8 * * 1'
+  workflow_dispatch:
+    inputs:
+      replay:
+        description: Start from the historical release 6 pin to exercise the update path
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  preview:
+    name: Preview the driver pin and RPM release
+    if: github.repository == 'ludohirst/macbook12-extras'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Check out audio packaging
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Preview changes without pushing or creating a PR
+        id: pin
+        shell: bash
+        env:
+          REPLAY: ${{ inputs.replay }}
+        run: |
+          patch="$RUNNER_TEMP/audio-update.patch"
+          if [[ $REPLAY == true ]]; then
+            bash tests/audio/replay.sh "$patch"
+            echo 'Replayed from release 6 in a temporary checkout.' >> "$GITHUB_STEP_SUMMARY"
+          else
+            bash scripts/upstream/audio.sh
+            git diff --check
+            git diff --no-relative > "$patch"
+          fi
+          if [[ ! -s $patch ]]; then
+            echo 'The four packaged driver files match upstream.' >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          git apply --stat "$patch" >> "$GITHUB_STEP_SUMMARY"
+          echo 'changed=true' >> "$GITHUB_OUTPUT"
+
+      - name: Save the proposed diff
+        if: steps.pin.outputs.changed == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ inputs.replay && 'historical-audio-replay' || 'audio-update' }}
+          path: ${{ runner.temp }}/audio-update.patch
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Flag upstream audio changes for review
+        if: github.event_name == 'schedule' && steps.pin.outputs.changed == 'true'
+        run: |
+          echo '::error::Upstream audio changed. Review the audio-update artifact and test both kernels before updating the pin.'
+          exit 1

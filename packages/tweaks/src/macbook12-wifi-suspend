@@ -1,0 +1,93 @@
+#!/usr/bin/bash
+# MacBook10,1 adaptation of https://github.com/omacom/omarchy/pull/7333 (09fa041d)
+set -euo pipefail
+
+driver=/sys/bus/pci/drivers/brcmfmac
+state=/run/macbook12-wifi-suspend.device
+die() { echo "$*" >&2; exit 1; }
+
+is_wifi() {
+    [[ -r $1/vendor && $(< "$1/vendor") == 0x14e4 &&
+       $(< "$1/device") == 0x43a3 && $(< "$1/subsystem_vendor") == 0x106b ]]
+}
+
+bound() {
+    [[ -L $1/driver && $(readlink -f "$1/driver") == "$driver" ]]
+}
+
+wait_for_interface() {
+    for ((i=0; i<25; i++)); do
+        compgen -G "$device/net/*/phy80211" >/dev/null && return 0
+        sleep 0.2
+    done
+    compgen -G "$device/net/*/phy80211" >/dev/null
+}
+
+rescan_bus() {
+    printf 1 > "$rescan"
+    for ((i=0; i<10; i++)); do
+        [[ -e $device ]] && return 0
+        sleep 0.2
+    done
+    [[ -e $device ]] || die "Wi-Fi device $address did not return."
+}
+
+bind_wifi() {
+    is_wifi "$device" || die "Expected an Apple BCM4350 at $address."
+    if [[ ! -L $device/driver ]]; then
+        # A rescan can bind the driver between our check and the write.
+        printf '%s' "$address" > "$driver/bind" || bound "$device" || die "Failed to bind $address."
+    fi
+    bound "$device" || die "Device $address is not bound to brcmfmac."
+}
+
+# systemd can also run ExecStopPost after a skipped condition.
+if [[ ${1-} == post && ! -s $state ]]; then exit 0; fi
+[[ -r /sys/class/dmi/id/product_name && $(< /sys/class/dmi/id/product_name) == MacBook10,1 ]] ||
+    die 'Expected a MacBook10,1.'
+case ${1-} in
+    check|pre)
+        # Earlier kernels can race P2P teardown on unbind (Linux 08a3f02fea63).
+        release=$(uname -r)
+        if [[ $release =~ rc[0-9] ]] || ! printf '%s\n' 7.2.11 "${release%%-*}" | sort -VC; then
+            echo "Skipping Wi-Fi reset on kernel $release." >&2
+            [[ $1 == pre ]] && exit 0
+            exit 1
+        fi
+
+        for device in "$driver"/????:??:??.?; do
+            is_wifi "$device" && bound "$device" || continue
+            [[ $1 == check ]] && exit 0
+            address=${device##*/}
+            [[ ! -s $state || $(< "$state") == "$address" ]] || die 'A different Wi-Fi device is pending recovery.'
+            # Save before detaching so ExecStopPost can recover an interrupted pre.
+            printf '%s\n' "$address" > "$state"
+            printf '%s' "$address" > "$driver/unbind"
+            exit 0
+        done
+        [[ $1 == pre ]] || die 'No Apple BCM4350 bound to brcmfmac.'
+        ;;
+    post)
+        address=$(< "$state")
+        [[ $address =~ ^[[:xdigit:]]{4}:[[:xdigit:]]{2}:[[:xdigit:]]{2}\.[0-7]$ ]] ||
+            die 'Invalid saved PCI address.'
+        device=/sys/bus/pci/devices/$address
+        rescan=/sys/class/pci_bus/${address%:*}/rescan
+        if [[ ! -e $device ]]; then rescan_bus; fi
+        bind_wifi
+
+        # A successful bind can still leave the BCM4350 without an interface.
+        # Retry once, rescanning just the card's PCI bus.
+        if ! wait_for_interface; then
+            is_wifi "$device" && bound "$device" && [[ -w $rescan ]] ||
+                die "Cannot safely reprobe Wi-Fi at $address."
+            echo "No Wi-Fi interface after resume. Reprobing $address once." >&2
+            printf 1 > "$device/remove"
+            rescan_bus
+            bind_wifi
+            wait_for_interface || die "Wi-Fi interface did not return on $address."
+        fi
+        rm -- "$state"
+        ;;
+    *) die 'Usage: macbook12-wifi-suspend check|pre|post' ;;
+esac

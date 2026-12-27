@@ -1,0 +1,2 @@
+# Context lines in unified diffs start with a space, even on blank lines.
+packages/wifi/src/*.patch whitespace=-blank-at-eol,-space-before-tab

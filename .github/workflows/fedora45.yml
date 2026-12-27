@@ -1,0 +1,256 @@
+name: Fedora 45 packages
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  schedule:
+    - cron: "47 7 * * *"
+  workflow_dispatch:
+    inputs:
+      testing:
+        description: Check the newest Fedora updates-testing kernel
+        type: boolean
+        default: false
+      force:
+        description: Rebuild and verify every package even when the inputs match
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  security:
+    name: Audit workflow security
+    if: github.repository == 'ludohirst/macbook12-extras'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Check out history for the security checks
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Audit workflows, Git history and package files
+        run: scripts/ci/audit.sh
+
+  plan:
+    name: Check sources and plan builds
+    if: github.repository == 'ludohirst/macbook12-extras'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      kernels: ${{ steps.targets.outputs.kernels }}
+      cache-key: ${{ steps.targets.outputs.key }}
+      matrix: ${{ steps.schedule.outputs.matrix }}
+      selected: ${{ steps.schedule.outputs.selected }}
+    steps:
+      - name: Check out this revision and its parents
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+
+      - name: Install build tools
+        run: scripts/ci/setup-runner.sh
+
+      - name: Run quick checks and classify the changes
+        id: check
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          just check
+          echo "quick=$(python3 -m scripts.ci.fingerprint --quick-only)" >> "$GITHUB_OUTPUT"
+
+      - name: Select both kernels once for this run
+        if: steps.check.outputs.quick != 'true'
+        id: targets
+        env:
+          CHANNEL: ${{ inputs.testing && 'testing' || 'stable' }}
+        run: |
+          scripts/build/fedora45.sh image
+          scripts/build/fedora45.sh select "$CHANNEL"
+          echo "key=$(scripts/build/fedora45.sh key)" >> "$GITHUB_OUTPUT"
+          kernels=$(paste -sd ' ' dist/targets/kernels.txt)
+          echo "kernels=$kernels" >> "$GITHUB_OUTPUT"
+          echo "Selected $CHANNEL targets: $kernels" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Select exact artifacts and schedule missing builds
+        id: schedule
+        if: steps.check.outputs.quick != 'true'
+        shell: bash
+        env:
+          FORCE_BUILD: ${{ github.event_name == 'workflow_dispatch' && inputs.force }}
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -m scripts.ci.fingerprint | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Restore kernel RPMs for the exact pair
+        if: steps.schedule.outputs.drivers == 'true'
+        id: rpms
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .cache/${{ steps.targets.outputs.key }}
+          key: ${{ steps.targets.outputs.key }}
+
+      - name: Verify the restored RPMs offline
+        if: steps.rpms.outputs.cache-hit == 'true'
+        run: |
+          scripts/build/fedora45.sh verify
+          echo 'Reused and verified ten cached kernel RPMs.' >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Download and verify both sets of kernel RPMs
+        if: steps.schedule.outputs.drivers == 'true' && steps.rpms.outputs.cache-hit != 'true'
+        run: |
+          scripts/build/fedora45.sh fetch
+          echo 'Fetched and verified ten kernel RPMs.' >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Save only verified kernel RPMs
+        if: steps.schedule.outputs.drivers == 'true' && steps.rpms.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .cache/${{ steps.targets.outputs.key }}
+          key: ${{ steps.targets.outputs.key }}
+
+  packages:
+    name: Verify ${{ matrix.id }}
+    needs: plan
+    if: >-
+      github.repository == 'ludohirst/macbook12-extras' &&
+      needs.plan.outputs.matrix != '' && needs.plan.outputs.matrix != '[]'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    env:
+      PACKAGE_ID: ${{ matrix.id }}
+    steps:
+      - name: Check out sources
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check runner prerequisites
+        run: scripts/ci/setup-runner.sh minimal
+
+      - name: Confirm the selected kernels and cache key
+        if: matrix.type == 'akmod'
+        shell: bash
+        env:
+          TARGETS: ${{ needs.plan.outputs.kernels }}
+          EXPECTED_KEY: ${{ needs.plan.outputs.cache-key }}
+        run: |
+          mkdir -p dist/targets
+          tr ' ' '\n' <<< "$TARGETS" > dist/targets/kernels.txt
+          test "$(scripts/build/fedora45.sh key)" = "$EXPECTED_KEY"
+
+      - name: Verify the planned inputs
+        env:
+          EXPECTED: ${{ matrix.artifact }}
+        run: python3 -m scripts.ci.fingerprint "$PACKAGE_ID" --expect "$EXPECTED"
+
+      - name: Prepare the Fedora build environment
+        run: scripts/build/fedora45.sh image
+
+      - name: Restore the selected kernel RPMs
+        if: matrix.type == 'akmod'
+        id: rpms-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          key: ${{ needs.plan.outputs.cache-key }}
+          path: .cache/${{ needs.plan.outputs.cache-key }}
+
+      - name: Recover the same kernel pair if the cache was evicted
+        if: matrix.type == 'akmod' && steps.rpms-cache.outputs.cache-hit != 'true'
+        run: scripts/build/fedora45.sh fetch
+
+      - name: Cache the verified driver sources
+        if: matrix.type == 'akmod'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .cache/${{ matrix.id }}
+          key: ${{ matrix.id }}-source-${{ hashFiles(format('packages/{0}/src/sources.lock', matrix.id), format('scripts/upstream/{0}*.sh', matrix.id)) }}
+
+      - name: Build with Packit and Mock offline and verify installation and rollback
+        shell: bash
+        run: |
+          scripts/build/fedora45.sh test "$PACKAGE_ID"
+          cp dist/targets/inputs.json dist/ci/inputs.json
+          python3 -m scripts.ci.artifacts
+
+      - name: Upload verified RPMs
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ matrix.artifact }}
+          path: |
+            dist/ci/inputs.json
+            dist/ci/manifest.json
+            dist/ci/srpm/*.src.rpm
+            dist/ci/mock-rpms/*.x86_64.rpm
+            dist/ci/mock-rpms/*.noarch.rpm
+            dist/ci/mock-kmods/*.x86_64.rpm
+            dist/ci/mock-kmods/*/*.x86_64.rpm
+            dist/ci/kernels.txt
+            dist/ci/source.sha256
+            dist/ci/verification-kmod/*.x86_64.rpm
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 14
+
+      - name: Summarize the verified build
+        run: cat dist/ci/summary.md >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload build logs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ matrix.id }}-fedora45-x86_64-logs
+          path: |
+            dist/ci/logs/*.log
+            dist/ci/mock-rpms/*.log
+            dist/ci/mock-kmods/*.log
+            dist/ci/mock-kmods/*/*.log
+          if-no-files-found: ignore
+          overwrite: true
+          retention-days: 14
+
+  integration:
+    name: Install drivers and tweaks together
+    needs: [security, plan, packages]
+    if: >-
+      !cancelled() && needs.security.result == 'success' && needs.plan.result == 'success' &&
+      needs.plan.outputs.selected != '' &&
+      (needs.packages.result == 'success' || needs.plan.outputs.matrix == '[]')
+    permissions:
+      contents: read
+      actions: read
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Check out the tested revision
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install build tools
+        run: scripts/ci/setup-runner.sh minimal
+      - name: Collect verified RPMs for these inputs
+        shell: bash
+        env:
+          TARGETS: ${{ needs.plan.outputs.kernels }}
+          GH_TOKEN: ${{ github.token }}
+          SELECTED_RPMS: ${{ needs.plan.outputs.selected }}
+        run: |
+          mkdir -p dist/targets
+          tr ' ' '\n' <<< "$TARGETS" > dist/targets/kernels.txt
+          python3 -m scripts.ci.integration_inputs
+      - name: Check the combined install and independent removals
+        run: |
+          scripts/build/fedora45.sh image
+          scripts/ci/run-integration.sh dist/integration
+          echo 'Offline installation and independent removal passed for both drivers and all tweaks.' >> "$GITHUB_STEP_SUMMARY"

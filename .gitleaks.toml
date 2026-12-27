@@ -1,0 +1,14 @@
+title = "MacBook driver source scans"
+
+[extend]
+useDefault = true
+
+# The Fedora driver selects algorithm constants here. Never ignore the archive,
+# the whole source file or other assignments to key.algo.
+[[rules]]
+id = "generic-api-key"
+[[rules.allowlists]]
+condition = "AND"
+paths = ['''/brcmfmac/cfg80211\.c$''']
+regexTarget = "line"
+regexes = ['''^\s*key\.algo = CRYPTO_ALGO_WEP(1|128);\s*$''']

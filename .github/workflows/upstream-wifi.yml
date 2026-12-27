@@ -1,0 +1,50 @@
+name: Preview Fedora Wi-Fi and audio headers
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '27 8 * * *'
+
+permissions:
+  contents: read
+
+jobs:
+  preview:
+    name: Check the latest stable Fedora driver and patches
+    if: github.repository == 'ludohirst/macbook12-extras'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Check out source pins
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Restore the pinned Wi-Fi baseline
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .cache/wifi
+          key: wifi-source-${{ hashFiles('packages/wifi/src/sources.lock', 'scripts/upstream/wifi.sh') }}
+      - name: Restore the pinned audio headers
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .cache/audio
+          key: audio-source-${{ hashFiles('packages/audio/src/sources.lock', 'scripts/upstream/audio*.sh') }}
+      - name: Compare both drivers with the signed Fedora kernel sources
+        id: preview
+        run: scripts/ci/driver-sources.sh preview-wifi
+      - name: Save the report and text diffs for review
+        if: steps.preview.outputs.changed == 'true' || steps.preview.outputs.headers_changed == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: fedora-source-preview
+          path: |
+            ${{ steps.preview.outputs.directory }}/report.md
+            ${{ steps.preview.outputs.directory }}/*.diff
+            ${{ steps.preview.outputs.directory }}/*.patch
+          if-no-files-found: error
+          retention-days: 14
+      - name: Flag Fedora Wi-Fi changes for review
+        if: github.event_name == 'schedule' && steps.preview.outputs.changed == 'true'
+        run: |
+          echo '::error::Wi-Fi sources or patches need review. Check report.md in the fedora-source-preview artifact.'
+          exit 1

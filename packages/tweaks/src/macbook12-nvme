@@ -1,0 +1,14 @@
+#!/usr/bin/bash
+# Never write to a PCI slot based on its address alone.
+set -euo pipefail
+pci=/sys/bus/pci/devices/0000:01:00.0
+[[ $(< /sys/class/dmi/id/product_name) == MacBook10,1 &&
+   -r $pci/vendor && $(< "$pci/vendor") == 0x106b &&
+   -r $pci/device && $(< "$pci/device") == 0x2003 &&
+   -e $pci/d3cold_allowed ]] || exit 1
+
+case ${1-} in
+    check) exit 0 ;;
+    apply) printf '0\n' > "$pci/d3cold_allowed" ;;
+    *) exit 2 ;;
+esac

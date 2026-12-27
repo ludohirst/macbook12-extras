@@ -1,0 +1,9 @@
+# Fedora ships no certifi CA bundle. The Dockerfile checks the actual TLS roots.
+# https://packages.fedoraproject.org/pkgs/python-certifi/python3-certifi/
+ignore:
+  - vulnerability: GHSA-6q48-6c7w-9gw2
+    package:
+      name: certifi
+      type: python
+      version: "2026.1.4"
+      location: "/usr/lib/python3.15/site-packages/certifi-2026.1.4.dist-info/**"

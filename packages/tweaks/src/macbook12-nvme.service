@@ -1,0 +1,15 @@
+[Unit]
+Description=Disable D3cold for the MacBook10,1 Apple SSD
+ConditionPathExists=/sys/bus/pci/devices/0000:01:00.0/d3cold_allowed
+ConditionPathExists=!/etc/systemd/system/nvme-disable-d3cold.service
+ConditionPathExists=!/etc/macbook12-tweaks/nvme.disabled
+
+[Service]
+Type=oneshot
+NoNewPrivileges=yes
+ProtectHome=yes
+PrivateTmp=yes
+ProtectSystem=full
+ExecCondition=/usr/libexec/macbook12-tweaks/macbook12-nvme check
+ExecStart=/usr/libexec/macbook12-tweaks/macbook12-nvme apply
+RemainAfterExit=yes

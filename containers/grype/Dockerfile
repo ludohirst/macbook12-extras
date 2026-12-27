@@ -1,0 +1,1 @@
+FROM cgr.dev/chainguard/grype:latest@sha256:6db3cf53204460bd367e91990eadf48971ea3fcdfe8f8554589176c2b6ff1a92

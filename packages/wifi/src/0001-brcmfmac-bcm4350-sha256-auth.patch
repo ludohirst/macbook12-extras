@@ -1,0 +1,94 @@
+Subject: [PATCH wireless] wifi: brcmfmac: fix 802.1X-SHA256 association on BCM4350
+
+On a MacBook10,1 with BCM4350 revision 5 and firmware 7.35.180.133
+(FWID 01-c45b39d6), joining eduroam with 802.1X-SHA256 fails before
+EAP starts. The firmware accepts WPA2_AUTH_1X_SHA256 (0x1000) for
+wpa_auth but fails to associate.
+
+Use WPA2_AUTH_UNSPECIFIED (0x40) on this firmware when the host
+handles the 802.1X four-way handshake. The association request still
+specifies the SHA256 AKM in the RSN IE. Leave management frame
+protection and firmware handshake offload unchanged.
+
+With the quirk, the MacBook joined eduroam and a test network
+requiring protected management frames. The test AP confirmed SHA256
+PTK derivation. Restoring the original driver reproduced the failure.
+
+Fixes: 240d61a9ddeb ("brcmfmac: add 802.11w management frame protection support")
+Cc: stable@vger.kernel.org # 4.13+
+---
+On Fedora's 7.3.3 kernel, wpa_supplicant forced WPA-EAP-SHA256 with
+CCMP and protected management frames. In the lab the original driver
+failed five times before EAP. With the quirk all five connections
+succeeded, as did group and pairwise rekeys and EAP reauthentication.
+Restoring the original driver reproduced all five failures. Ordinary
+802.1X worked with both drivers.
+
+The 5 GHz eduroam test covered initial authentication and a 12-second
+hold. A separate capability query on Fedora's 7.3.9 kernel returned
+neither fbt nor okc. Roaming was not tested.
+
+The DHD driver uses the same mapping for BCM4350 under CUSTOMER_HW6.
+See wl_customer6_legacy_chip_check() and the station key management
+path in wl_cfg80211.c at lines 3536 and 5678.
+https://android.googlesource.com/kernel/google-modules/wlan/syna/dhd43752p/+/76ae9d4f864974b2bd12b9729e8f2d797da0535f/wl_cfg80211.c#5678
+
+The hardware tests used the Fedora version of the fix. The rebased
+driver built on x86-64. Offline tests compared the old and new key
+management functions with mocked firmware calls. The backport needs
+sme->want_1x, available since Linux 4.13.
+
+OpenAI Codex helped isolate the firmware setting, write and rebase the
+quirk, develop the tests and draft this message. The submitter ran
+the hardware tests.
+
+ drivers/net/wireless/broadcom/brcm80211/brcmfmac/cfg80211.c | 4 ++++
+ drivers/net/wireless/broadcom/brcm80211/brcmfmac/feature.c  | 5 +++++
+ drivers/net/wireless/broadcom/brcm80211/brcmfmac/feature.h  | 4 +++-
+ 3 files changed, 12 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/net/wireless/broadcom/brcm80211/brcmfmac/cfg80211.c b/drivers/net/wireless/broadcom/brcm80211/brcmfmac/cfg80211.c
+index 28a94d94b6ca..ab0432c8920a 100644
+--- a/drivers/net/wireless/broadcom/brcm80211/brcmfmac/cfg80211.c
++++ b/drivers/net/wireless/broadcom/brcm80211/brcmfmac/cfg80211.c
+@@ -2086,4 +2086,8 @@ brcmf_set_key_mgmt(struct net_device *ndev, struct cfg80211_connect_params *sme)
+ 		case WLAN_AKM_SUITE_8021X_SHA256:
+ 			val = WPA2_AUTH_1X_SHA256;
++			if (!sme->want_1x &&
++			    brcmf_feat_is_quirk_enabled(ifp,
++							BRCMF_FEAT_QUIRK_LEGACY_1X))
++				val = WPA2_AUTH_UNSPECIFIED;
+ 			if (sme->want_1x)
+ 				profile->use_fwsup = BRCMF_PROFILE_FWSUP_1X;
+diff --git a/drivers/net/wireless/broadcom/brcm80211/brcmfmac/feature.c b/drivers/net/wireless/broadcom/brcm80211/brcmfmac/feature.c
+index f81bd4d9e38f..e41abf9d7543 100644
+--- a/drivers/net/wireless/broadcom/brcm80211/brcmfmac/feature.c
++++ b/drivers/net/wireless/broadcom/brcm80211/brcmfmac/feature.c
+@@ -487,4 +487,9 @@ void brcmf_feat_attach(struct brcmf_pub *drvr)
+ 		drvr->chip_quirks |= BIT(BRCMF_FEAT_QUIRK_NEED_MPC);
+ 		break;
++	case BRCM_CC_4350_CHIP_ID:
++		if (drvr->bus_if->chiprev == 5 &&
++		    !strcmp(drvr->fwver, "01-c45b39d6"))
++			drvr->chip_quirks |= BIT(BRCMF_FEAT_QUIRK_LEGACY_1X);
++		break;
+ 	default:
+ 		/* no quirks */
+diff --git a/drivers/net/wireless/broadcom/brcm80211/brcmfmac/feature.h b/drivers/net/wireless/broadcom/brcm80211/brcmfmac/feature.h
+index 45a05642bbed..edfd25501028 100644
+--- a/drivers/net/wireless/broadcom/brcm80211/brcmfmac/feature.h
++++ b/drivers/net/wireless/broadcom/brcm80211/brcmfmac/feature.h
+@@ -71,8 +71,10 @@
+  * AUTO_AUTH: workaround needed for automatic authentication type.
+  * NEED_MPC: driver needs to disable MPC during scanning operation.
++ * LEGACY_1X: use legacy wpa_auth for host-managed 802.1X-SHA256.
+  */
+ #define BRCMF_QUIRK_LIST \
+ 	BRCMF_QUIRK_DEF(AUTO_AUTH) \
+-	BRCMF_QUIRK_DEF(NEED_MPC)
++	BRCMF_QUIRK_DEF(NEED_MPC) \
++	BRCMF_QUIRK_DEF(LEGACY_1X)
+ 
+ #define BRCMF_FEAT_DEF(_f) \
+
+base-commit: 19a5241d15ae20c422520e241d77c6bf4ce1f675
