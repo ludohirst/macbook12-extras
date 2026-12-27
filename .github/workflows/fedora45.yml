@@ -269,14 +269,11 @@ jobs:
     timeout-minutes: 45
     environment: copr-publish
     concurrency:
-      group: copr-macbook12-extras-testing
+      group: copr-publish
       cancel-in-progress: false
     permissions:
       contents: read
       actions: read
-    env:
-      PROJECT: ludohirst/macbook12-extras-testing
-      CHROOT: fedora-45-x86_64
     steps:
       - name: Check out the tested revision
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -284,7 +281,7 @@ jobs:
           persist-credentials: false
       - name: Install package discovery dependencies
         run: scripts/ci/setup-runner.sh minimal
-      - name: Match the tested SRPMs to the successful integration run
+      - name: Validate the COPR target and stage the tested SRPMs
         env:
           TARGETS: ${{ needs.plan.outputs.kernels }}
           SELECTED_RPMS: ${{ needs.plan.outputs.selected }}
@@ -298,7 +295,7 @@ jobs:
         run: |
           scripts/build/fedora45.sh image
           scripts/ci/build-test-image.sh copr
-      - name: Compare both versions against COPR
+      - name: Compare selected versions against COPR
         id: compare
         env:
           GH_TOKEN: ${{ github.token }}

@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
+import hashlib
 import io
 from pathlib import Path
 import tempfile
@@ -24,13 +25,22 @@ class CoprTest(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
         self.enterContext(patch.object(copr, "SOURCES", self.root))
-        for package in ("audio", "wifi"):
-            (self.root / f"macbook12-{package}-kmod-1.0-9.fc45.src.rpm").touch()
+        self.plan = self.root / "plan"
+        self.audio = self.stage("audio", "macbook12-audio")
+        self.wifi = self.stage("wifi", "macbook12-wifi")
         self.api = self.enterContext(patch.object(copr, "api"))
         self.query = self.enterContext(patch("subprocess.check_output"))
         self.query.side_effect = lambda cmd, **kw: cmd[-1].name.split("-1.0")[0] + " 1 0 1.0 9.fc45"
         self.build = self.enterContext(patch("subprocess.run"))
         self.enterContext(patch("sys.stderr", new=io.StringIO()))
+
+    def stage(self, driver, base):
+        source = self.root / f"{base}-kmod-1.0-9.fc45.src.rpm"
+        source.write_text(driver)
+        digest = hashlib.sha256(source.read_bytes()).hexdigest()
+        with self.plan.open("a") as stream:
+            print(driver, f"{base}-kmod", source.name, digest, "x86_64", f"akmod-{base}", base, file=stream)
+        return source
 
     def existing(self, release="9.fc45", state="succeeded"):
         success = {"id": 32, "state": "succeeded", "chroots": [CHROOT]}
@@ -73,10 +83,55 @@ class CoprTest(unittest.TestCase):
     def test_unexpected_package(self):
         self.query.side_effect = None
         self.query.return_value = "other-package 1 0 1.0 9.fc45"
-        with self.assertRaises(ValueError):
-            copr.candidate("audio")
-        with self.assertRaises(ValueError):
-            copr.submit(PROJECT, CHROOT, "tweaks")
+        with self.assertRaisesRegex(ValueError, "Unexpected source RPM"):
+            copr.plan(PROJECT, CHROOT)
+        self.api.assert_not_called()
+        self.build.assert_not_called()
+
+    def test_third_driver_with_independent_source_name(self):
+        camera = self.stage("camera", "facetimehd")
+        self.api.return_value = {"items": []}
+        self.assertEqual(copr.plan(PROJECT, CHROOT), "audio,wifi,camera")
+        self.build.return_value = Mock(stdout="", returncode=0)
+        with patch("sys.stdin", io.StringIO(CONFIG)), patch("sys.stdout", io.StringIO()), \
+                patch.object(copr, "credential", return_value=CONFIG):
+            copr.submit(PROJECT, CHROOT, "camera")
+        self.build.assert_called_once()
+        self.assertEqual(self.build.call_args.args[0][-1], camera)
+
+    def test_invalid_plan_or_selection_stops_before_credentials(self):
+        original = self.plan.read_text()
+        with patch.object(copr, "credential") as credential:
+            for selection in ("tweaks", "wifi,wifi", "audio,tweaks", ""):
+                with self.subTest(selection=selection), self.assertRaisesRegex(ValueError, "selection"):
+                    copr.submit(PROJECT, CHROOT, selection)
+            for data in ("", original * 2, original.replace("x86_64", "aarch64"),
+                         original.replace(self.wifi.name, "../" + self.wifi.name)):
+                self.plan.write_text(data)
+                with self.assertRaises(ValueError):
+                    copr.submit(PROJECT, CHROOT, "wifi")
+            credential.assert_not_called()
+        self.build.assert_not_called()
+
+    def test_submission_rechecks_sources_before_any_upload(self):
+        self.api.return_value = {"items": []}
+        selection = copr.plan(PROJECT, CHROOT)
+        with patch.object(copr, "credential") as credential:
+            self.wifi.write_text("changed")
+            with self.assertRaisesRegex(ValueError, "digest"):
+                copr.submit(PROJECT, CHROOT, selection)
+            self.wifi.unlink()
+            with self.assertRaisesRegex(ValueError, "Invalid source RPM"):
+                copr.submit(PROJECT, CHROOT, "wifi")
+            self.wifi.symlink_to(self.audio)
+            with self.assertRaisesRegex(ValueError, "Invalid source RPM"):
+                copr.submit(PROJECT, CHROOT, "wifi")
+            self.wifi.unlink()
+            self.wifi.write_text("wifi")
+            self.query.side_effect = lambda *a, **kw: "macbook12-audio-kmod 1 0 1.0 8.fc45"
+            with self.assertRaisesRegex(ValueError, "Unexpected source RPM"):
+                copr.submit(PROJECT, CHROOT, selection)
+            credential.assert_not_called()
         self.build.assert_not_called()
 
     def test_only_selected_source_reaches_client(self):
@@ -86,7 +141,7 @@ class CoprTest(unittest.TestCase):
             path = Path(cmd[2])
             paths.append(path)
             self.assertEqual(path.stat().st_mode & 0o777, 0o600)
-            self.assertEqual(cmd[3:], ["build", "--chroot", CHROOT, PROJECT, copr.source("wifi")])
+            self.assertEqual(cmd[3:], ["build", "--chroot", CHROOT, PROJECT, self.wifi])
             self.assertNotIn("placeholder", str(cmd))
             return Mock(stdout="Created builds: 123", returncode=0)
 

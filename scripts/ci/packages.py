@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""Resolve one spec per package for local builds, CI and offline installation."""
+"""Resolve the Packit inventory for builds, installation and COPR testing."""
 
 import argparse
 import json
@@ -8,6 +8,14 @@ import re
 from pathlib import Path
 
 import yaml
+
+
+class PackitLoader(yaml.SafeLoader):
+    def construct_mapping(self, node, deep=False):
+        values = super().construct_mapping(node, deep=deep)
+        if len(values) != len(node.value):
+            raise ValueError("Duplicate key in .packit.yaml")
+        return values
 
 
 def identifier(value):
@@ -73,7 +81,7 @@ def describe(root, name, config):
 
 
 def packit_config(root):
-    config = yaml.safe_load((root / ".packit.yaml").read_text())
+    config = yaml.load((root / ".packit.yaml").read_text(), Loader=PackitLoader)
     if not isinstance(config, dict) or not isinstance(config.get("packages"), dict) or not config["packages"]:
         raise ValueError("At least one package is required in .packit.yaml")
     return config
@@ -91,15 +99,47 @@ def discover(root):
     return matrix
 
 
+def publication(root, packages):
+    jobs = packit_config(root).get("jobs")
+    if not isinstance(jobs, list) or len(jobs) != 1 or not isinstance(jobs[0], dict):
+        raise ValueError("Expected one COPR job in .packit.yaml")
+    job = jobs[0]
+    if (job.get("job"), job.get("trigger"), job.get("branch")) != ("copr_build", "ignore", "main"):
+        raise ValueError("Expected direct COPR publication from main")
+
+    # A Packit edit alone must not redirect the publishing credential.
+    if (job.get("owner"), job.get("project"), job.get("targets")) != (
+        "ludohirst", "macbook12-extras-testing", ["fedora-45-x86_64"]
+    ):
+        raise ValueError("Unapproved COPR destination")
+    names = job.get("packages")
+    if not isinstance(names, list) or not names:
+        raise ValueError("Explicitly select at least one package for publication")
+    drivers = {p["id"]: p for p in packages if p["type"] == "akmod"}
+    selected = {}
+    for name in names:
+        if identifier(name) not in drivers or name in selected:
+            raise ValueError(f"Expected a unique registered akmod, got {name!r}")
+        package = drivers[name]
+        selected[name] = {"source": Path(package["spec"]).stem, "arch": package["arch"],
+                          "install": package["binaries"][:2]}
+    return {"project": f'{job["owner"]}/{job["project"]}', "chroot": job["targets"][0],
+            "packages": selected}
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     group = parser.add_mutually_exclusive_group()
     group.add_argument("--ids", action="store_true", help="List one package ID per line")
     group.add_argument("--lookup", metavar="ID", help="Print build parameters for ID")
     group.add_argument("--integration", action="store_true", help="Print expected RPMs for installation")
+    group.add_argument("--publish", action="store_true", help="Show the validated COPR destination and packages")
     args = parser.parse_args()
+    root = Path(__file__).resolve().parents[2]
     try:
-        packages = discover(Path(__file__).resolve().parents[2])
+        packages = discover(root)
+        if args.publish:
+            packages = publication(root, packages)
     except (OSError, ValueError, yaml.YAMLError) as error:
         raise SystemExit(f"Package discovery failed: {error}") from error
     if args.lookup is not None:
@@ -114,4 +154,4 @@ if __name__ == "__main__":
         for package in packages:
             print(package["id"])
     else:
-        print(json.dumps(packages))
+        print(json.dumps(packages, indent=2 if args.publish else None))

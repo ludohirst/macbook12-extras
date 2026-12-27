@@ -2,6 +2,7 @@
 """Compare verified driver SRPMs with COPR and submit only new versions."""
 
 import configparser
+import hashlib
 from pathlib import Path
 import re
 import subprocess
@@ -12,7 +13,6 @@ import rpm
 
 BASE = "https://copr.fedorainfracloud.org"
 SOURCES = Path("/sources")
-DRIVERS = ("audio", "wifi")
 
 
 def api(path, **params):
@@ -23,23 +23,40 @@ def api(path, **params):
     return response.json()
 
 
-def source(driver):
-    name = f"macbook12-{driver}-kmod"
-    path, = SOURCES.glob(f"{name}-*.src.rpm")
-    if path.is_symlink() or not path.is_file():
-        raise ValueError(f"Invalid source RPM for {driver}")
-    return path
-
-
-def candidate(driver):
+def candidate(package, filename, digest):
+    path = SOURCES / filename
+    if path.name != filename or path.is_symlink() or not path.is_file():
+        raise ValueError(f"Invalid source RPM for {package}")
+    with path.open("rb") as stream:
+        if hashlib.file_digest(stream, "sha256").hexdigest() != digest:
+            raise ValueError(f"Source RPM digest mismatch for {package}")
     info = subprocess.check_output(
-        ["rpm", "-qp", "--qf", "%{NAME} %{SOURCEPACKAGE} %{EPOCHNUM} %{VERSION} %{RELEASE}", source(driver)],
-        text=True,
+        ["rpm", "-qp", "--qf", "%{NAME} %{SOURCEPACKAGE} %{EPOCHNUM} %{VERSION} %{RELEASE}", path],
+        text=True, stdin=subprocess.DEVNULL,
     )
     name, srpm, epoch, version, release = info.split()
-    if name != f"macbook12-{driver}-kmod" or srpm != "1":
-        raise ValueError(f"Unexpected source RPM for {driver}")
-    return name, (epoch, version, release)
+    if name != package or srpm != "1" or filename != f"{name}-{version}-{release}.src.rpm":
+        raise ValueError(f"Unexpected source RPM for {package}")
+    return path, (epoch, version, release)
+
+
+def candidates(chroot):
+    plan = SOURCES / "plan"
+    if plan.is_symlink() or not plan.is_file():
+        raise ValueError("Missing or unsafe publication plan")
+    result = {}
+    packages = set()
+    for row in plan.read_text().splitlines():
+        driver, package, filename, digest, arch, akmod, common = row.split()
+        if (driver in result or package in packages or arch != chroot.rsplit("-", 1)[-1]
+                or not all(re.fullmatch(r"[a-z0-9][a-z0-9_-]*", s) for s in (driver, package, akmod, common))):
+            raise ValueError("Invalid or duplicate publication entry")
+        path, evr = candidate(package, filename, digest)
+        result[driver] = (package, path, evr)
+        packages.add(package)
+    if not result:
+        raise ValueError("Empty publication plan")
+    return result
 
 
 def published(package, chroot):
@@ -60,13 +77,13 @@ def published(package, chroot):
 
 
 def plan(project, chroot):
+    verified = candidates(chroot)
     owner, name = project.split("/")
     result = api("package/list", ownername=owner, projectname=name,
                  with_latest_build="true", with_latest_succeeded_build="true")
     packages = {p["name"]: p for p in result["items"]}
     upload = []
-    for driver in DRIVERS:
-        package, evr = candidate(driver)
+    for driver, (package, _, evr) in verified.items():
         old = published(packages[package], chroot) if package in packages else None
         comparison = rpm.labelCompare(evr, old) if old else 1
         if comparison < 0:
@@ -102,8 +119,9 @@ def credential(raw, owner):
 
 
 def submit(project, chroot, selected):
+    verified = candidates(chroot)
     drivers = selected.split(",")
-    if not set(drivers) <= set(DRIVERS) or len(set(drivers)) != len(drivers):
+    if not set(drivers) <= verified.keys() or len(set(drivers)) != len(drivers):
         raise ValueError("Invalid COPR upload selection")
     with NamedTemporaryFile(mode="w") as config:
         config.write(credential(sys.stdin.read(), project.split("/")[0]))
@@ -112,7 +130,7 @@ def submit(project, chroot, selected):
         for driver in drivers:
             print(f"Submitting {driver} to {project}", flush=True)
             result = subprocess.run(
-                ["copr-cli", "--config", config.name, "build", "--chroot", chroot, project, source(driver)],
+                ["copr-cli", "--config", config.name, "build", "--chroot", chroot, project, verified[driver][1]],
                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=900,
             )
             match = re.search(r"Created builds: (\d+)", result.stdout)

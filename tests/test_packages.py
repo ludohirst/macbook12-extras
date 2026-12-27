@@ -5,7 +5,7 @@ import unittest
 
 import yaml
 
-from scripts.ci.packages import discover
+from scripts.ci.packages import discover, publication
 
 
 class ManifestTest(unittest.TestCase):
@@ -15,6 +15,7 @@ class ManifestTest(unittest.TestCase):
         self.root = Path(temp.name)
         self.packages = {}
         self.first = self.add("first", "driver-first-kmod", MODULE_NAME="codec")
+        self.job = yaml.safe_load(Path(".packit.yaml").read_text())["jobs"][0] | {"packages": ["first"]}
 
     def add(self, name, spec, **env):
         self.packages[name] = {"paths": [f"packages/{name}"], "downstream_package_name": spec}
@@ -33,9 +34,42 @@ class ManifestTest(unittest.TestCase):
             (tests / "install.sh").touch()
         return path
 
-    def matrix(self):
-        (self.root / ".packit.yaml").write_text(yaml.safe_dump({"packages": self.packages, "jobs": []}))
+    def matrix(self, jobs=None):
+        (self.root / ".packit.yaml").write_text(yaml.safe_dump({"packages": self.packages, "jobs": jobs or []}))
         return discover(self.root)
+
+    def test_publication_requires_explicit_driver_selection(self):
+        self.add("second", "network-kmod", MODULE_NAME="wifi")
+        self.add("camera", "sensor-kmod", MODULE_NAME="sensor")
+        self.add("fix", "profiles").write_text("%files\n")
+        ids = ["second", "first"]
+        for names in (ids, ids + ["camera"]):
+            packages = self.matrix([self.job | {"packages": names}])
+            plan = publication(self.root, packages)
+            self.assertEqual(list(plan["packages"]), names)
+        self.assertEqual(plan["packages"]["camera"], {
+            "source": "sensor-kmod", "arch": "x86_64", "install": ["akmod-sensor", "sensor"]})
+
+    def test_invalid_publication(self):
+        self.add("fix", "profiles").write_text("%files\n")
+        invalid = [[], [self.job, self.job], [None]]
+        for key, values in {
+            "packages": [None, [], "first", ["first", "first"], ["unknown"], ["first", "fix"], [{}]],
+            "job": ["tests"], "branch": ["dev"], "trigger": ["commit"],
+            "owner": ["other"], "project": ["macbook12-extras"],
+            "targets": [["fedora-45-x86_64", "other"], ["fedora-44-x86_64"]],
+        }.items():
+            invalid.extend([[self.job | {key: value}] for value in values])
+        for jobs in invalid:
+            with self.subTest(jobs=jobs), self.assertRaises(ValueError):
+                publication(self.root, self.matrix(jobs))
+
+    def test_duplicate_manifest_keys(self):
+        self.matrix([self.job])
+        with (self.root / ".packit.yaml").open("a") as config:
+            config.write("jobs: []\n")
+        with self.assertRaisesRegex(ValueError, "Duplicate key"):
+            discover(self.root)
 
     def test_independent_drivers(self):
         self.add("second", "network-kmod", MODULE_NAME="wifi", KERNEL_BUILD="per-kernel")

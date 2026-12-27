@@ -10,6 +10,8 @@ import unittest
 
 import yaml
 
+from scripts.ci.packages import discover, publication
+
 
 class SecurityPolicy(unittest.TestCase):
     def test_only_direct_publication_to_testing(self):
@@ -18,13 +20,16 @@ class SecurityPolicy(unittest.TestCase):
         job, = config["jobs"]
         self.assertEqual(job["job"], "copr_build")
         self.assertEqual(job["trigger"], "ignore")
-        self.assertEqual(set(job["packages"]), {"audio", "wifi"})
+        plan = publication(Path("."), discover(Path(".")))
+        self.assertEqual(list(plan["packages"]), job["packages"])
+        self.assertEqual(plan["project"], "ludohirst/macbook12-extras-testing")
+        self.assertEqual(plan["chroot"], "fedora-45-x86_64")
         workflow = yaml.load(Path(".github/workflows/fedora45.yml").read_text(), Loader=yaml.BaseLoader)
         publish = workflow["jobs"]["publish"]
         self.assertEqual(publish["environment"], "copr-publish")
-        self.assertEqual(publish["env"]["PROJECT"], "ludohirst/macbook12-extras-testing")
-        self.assertEqual(publish["env"]["PROJECT"], f'{job["owner"]}/{job["project"]}')
-        self.assertEqual([publish["env"]["CHROOT"]], job["targets"])
+        self.assertFalse({"PROJECT", "CHROOT"} & publish.get("env", {}).keys())
+        stage, = [s for s in publish["steps"] if "integration_inputs --publish" in s.get("run", "")]
+        self.assertEqual(stage["env"]["EXPECTED_SRPMS"], "${{ needs.integration.outputs.srpms }}")
         self.assertEqual(set(publish["needs"]), {"plan", "integration"})
         self.assertEqual(publish["if"], (
             "!cancelled() && needs.integration.result == 'success' && "
@@ -33,6 +38,7 @@ class SecurityPolicy(unittest.TestCase):
         ))
         self.assertEqual(publish["concurrency"]["cancel-in-progress"], "false")
         submit, = [s for s in publish["steps"] if "COPR_CONFIG" in s.get("env", {})]
+        self.assertLess(publish["steps"].index(stage), publish["steps"].index(submit))
         self.assertEqual(submit["if"], "steps.compare.outputs.upload != ''")
         self.assertEqual(submit["env"]["COPR_CONFIG"], "${{ secrets.COPR_PUBLISH_CONFIG }}")
         self.assertIn("scripts/ci/run-copr.sh submit", submit["run"])

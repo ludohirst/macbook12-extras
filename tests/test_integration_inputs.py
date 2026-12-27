@@ -84,27 +84,27 @@ class IntegrationInputsTest(unittest.TestCase):
             self.collect(fresh=True, publish=True)
         self.assertFalse((self.root / "dist/publish").exists())
 
-    def test_publication_stages_only_allowlisted_driver_sources(self):
-        drivers = {name: self.package / f"{name}.src.rpm" for name in ("audio", "wifi", "extra")}
+    def test_publication_stages_only_selected_verified_drivers(self):
+        target = self.root / "dist/publish"
+        drivers = {"camera": self.package / "sensor-kmod-1-2.fc45.src.rpm",
+                   "extra": self.package / "other-kmod-1-2.fc45.src.rpm"}
         for name, source in drivers.items():
             source.write_text(name)
-        target = self.root / "dist/publish"
-        job = {"job": "copr_build", "trigger": "ignore", "packages": ["audio", "wifi"]}
-        with patch("scripts.ci.integration_inputs.packit_config") as config:
-            for change in ({"packages": ["audio", "extra"]}, {"packages": ["audio", "wifi", "tweaks"]},
-                           {"trigger": "commit"}, {"job": "tests"}):
-                config.return_value = {"jobs": [job | change]}
-                with self.subTest(change=change), self.assertRaises(ValueError):
-                    stage_sources(self.root, drivers)
-            config.return_value = {"jobs": [job]}
+        digests = {name: hashlib.sha256(path.read_bytes()).hexdigest() for name, path in drivers.items()}
+        selection = {"camera": {"source": "sensor-kmod", "arch": "x86_64",
+                                "install": ["akmod-sensor", "sensor"]}}
+        for args in (({}, drivers, digests), (selection, {}, digests), (selection, drivers, {})):
             with self.assertRaises(ValueError):
-                stage_sources(self.root, {"audio": drivers["audio"]})
-            self.assertFalse(target.exists())
-            stage_sources(self.root, drivers)
-            self.assertEqual({p.name: p.read_text() for p in target.iterdir()},
-                             {"audio.src.rpm": "audio", "wifi.src.rpm": "wifi"})
-            with self.assertRaises(FileExistsError):
-                stage_sources(self.root, drivers)
+                stage_sources(self.root, *args)
+        self.assertFalse(target.exists())
+        stage_sources(self.root, selection, drivers, digests)
+        self.assertEqual({p.name: p.read_text() for p in target.iterdir()}, {
+            drivers["camera"].name: "camera",
+            "plan": f'camera sensor-kmod {drivers["camera"].name} {digests["camera"]} x86_64 akmod-sensor sensor\n',
+        })
+        self.assertTrue(drivers["extra"].exists())
+        with self.assertRaises(FileExistsError):
+            stage_sources(self.root, selection, drivers, digests)
 
     def test_partial_retry_reuses_original_id_and_commit(self):
         self.collect().assert_called_once_with("repos/owner/repo/actions/artifacts/123")

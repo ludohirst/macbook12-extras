@@ -14,7 +14,7 @@ from zipfile import ZipFile
 
 from scripts.ci.artifacts import artifact_files, manifest
 from scripts.ci.fingerprint import ARCHIVE_DIGEST, api, artifact_name, inputs
-from scripts.ci.packages import discover, packit_config
+from scripts.ci.packages import discover, publication
 
 MAX_ARCHIVE_BYTES = 128 * 1024 * 1024
 
@@ -69,18 +69,17 @@ def download(base, item, directory, expected):
                 output.write(bundle.read(name))
 
 
-def stage_sources(root, drivers):
-    job, = packit_config(root)["jobs"]
-    names = job["packages"]
-    if (job["job"] != "copr_build" or job["trigger"] != "ignore"
-            or not isinstance(names, list) or sorted(names) != ["audio", "wifi"]
-            or not set(names).issubset(drivers)):
-        raise ValueError("Expected only the audio and Wi-Fi akmods for direct publication")
+def stage_sources(root, selection, drivers, digests):
+    if not selection or not selection.keys() <= drivers.keys() & digests.keys():
+        raise ValueError("Missing verified driver sources for publication")
     target = root / "dist/publish"
     target.mkdir(parents=True)
-    for name in names:
-        source = drivers[name]
-        source.rename(target / source.name)
+    with (target / "plan").open("x") as plan:
+        for name, package in selection.items():
+            source = drivers[name]
+            source.rename(target / source.name)
+            print(name, package["source"], source.name, digests[name],
+                  package["arch"], *package["install"], file=plan)
 
 
 def collect(root, output, env, *, publish=False):
@@ -118,7 +117,11 @@ def collect(root, output, env, *, publish=False):
     if publish:
         if json.loads(env["EXPECTED_SRPMS"]) != digests:
             raise ValueError("SRPMs differ from the verified integration run")
-        stage_sources(root, drivers)
+        job = publication(root, packages)
+        stage_sources(root, job["packages"], drivers, digests)
+        with open(env["GITHUB_ENV"], "a") as settings:
+            print(f'PROJECT={job["project"]}', file=settings)
+            print(f'CHROOT={job["chroot"]}', file=settings)
     elif env.get("GITHUB_OUTPUT"):
         with open(env["GITHUB_OUTPUT"], "a") as step:
             print("srpms=" + json.dumps(digests, separators=(",", ":")), file=step)
