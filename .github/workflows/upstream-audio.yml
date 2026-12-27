@@ -1,4 +1,4 @@
-name: Preview upstream audio update
+name: Check upstream audio
 
 on:
   schedule:
@@ -19,6 +19,8 @@ jobs:
     if: github.repository == 'ludohirst/macbook12-extras'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
+    outputs:
+      pins: ${{ steps.pin.outputs.pins }}
     steps:
       - name: Check out audio packaging
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -39,6 +41,10 @@ jobs:
             bash scripts/upstream/audio.sh
             git diff --check
             git diff --no-relative > "$patch"
+            if [[ -s $patch ]]; then
+              pins=$(python3 scripts/upstream/pins.py read audio)
+              echo "pins=$pins" >> "$GITHUB_OUTPUT"
+            fi
           fi
           if [[ ! -s $patch ]]; then
             echo 'The four packaged driver files match upstream.' >> "$GITHUB_STEP_SUMMARY"
@@ -56,8 +62,10 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-      - name: Flag upstream audio changes for review
-        if: github.event_name == 'schedule' && steps.pin.outputs.changed == 'true'
-        run: |
-          echo '::error::Upstream audio changed. Review the audio-update artifact and test both kernels before updating the pin.'
-          exit 1
+  propose:
+    needs: preview
+    if: github.event_name == 'schedule' && needs.preview.outputs.pins != ''
+    uses: $/.github/workflows/upstream-pr.yml
+    with:
+      driver: audio
+      pins: ${{ needs.preview.outputs.pins }}

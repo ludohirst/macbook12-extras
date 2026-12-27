@@ -47,21 +47,57 @@ class SecurityPolicy(unittest.TestCase):
         self.assertEqual(submit["env"]["COPR_CONFIG"], "${{ secrets.COPR_PUBLISH_CONFIG }}")
         self.assertIn("scripts/ci/run-copr.sh submit", submit["run"])
 
+    def test_upstream_app(self):
+        path = Path(".github/workflows/upstream-pr.yml")
+        workflow = yaml.load(path.read_text(), Loader=yaml.BaseLoader)
+        self.assertEqual(set(workflow["on"]), {"workflow_dispatch", "workflow_call"})
+        app = workflow["jobs"]["app"]
+        self.assertEqual(app["environment"], "upstream-driver")
+        self.assertEqual(app["if"], (
+            "github.repository == 'ludohirst/macbook12-extras' && github.ref == 'refs/heads/main' && "
+            "(github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')"
+        ))
+        token, = [s for s in app["steps"] if s.get("id") == "app"]
+        self.assertTrue(token["uses"].startswith("actions/create-github-app-token@"))
+        self.assertEqual(token["with"], {
+            "client-id": "${{ vars.UPSTREAM_APP_CLIENT_ID }}",
+            "private-key": "${{ secrets.UPSTREAM_APP_PRIVATE_KEY }}",
+            "permission-contents": "write", "permission-pull-requests": "write",
+        })
+        verify, = [s for s in app["steps"] if s.get("id") == "verify"]
+        self.assertIn(".total_count == 1", verify["run"])
+        self.assertIn("git push --dry-run", verify["run"])
+        propose, = [s for s in app["steps"] if "propose.sh" in s.get("run", "")]
+        self.assertEqual(propose["if"], "github.event_name == 'schedule'")
+        self.assertLess(app["steps"].index(verify), app["steps"].index(propose))
+
     def test_workflows(self):
+        privileged = {"fedora45.yml": "publish", "upstream-pr.yml": "app"}
         for path in Path(".github/workflows").glob("*.yml"):
             with self.subTest(path=path):
                 content = path.read_text()
                 workflow = yaml.load(content, Loader=yaml.BaseLoader)
                 self.assertEqual(workflow["permissions"], {"contents": "read"})
-                self.assertLessEqual(set(workflow["on"]), {
-                    "push", "pull_request", "workflow_dispatch", "schedule"
-                })
+                events = {"push", "pull_request", "workflow_dispatch", "schedule"}
+                if path.name == "upstream-pr.yml":
+                    events.add("workflow_call")
+                self.assertLessEqual(set(workflow["on"]), events)
                 references = re.findall(r"(?i)\bsecrets\s*[.\[]", content)
-                self.assertEqual(len(references), int(path.name == "fedora45.yml"))
+                self.assertEqual(len(references), int(path.name in privileged))
+                if path.name in {"upstream-audio.yml", "upstream-wifi.yml"}:
+                    self.assertEqual(workflow["jobs"]["propose"], {
+                        "needs": "preview",
+                        "if": "github.event_name == 'schedule' && needs.preview.outputs.pins != ''",
+                        "uses": "$/.github/workflows/upstream-pr.yml",
+                        "with": {"driver": path.stem.removeprefix("upstream-"),
+                                 "pins": "${{ needs.preview.outputs.pins }}"},
+                    })
                 for name, job in workflow["jobs"].items():
-                    if (path.name, name) != ("fedora45.yml", "publish"):
+                    if privileged.get(path.name) != name:
                         self.assertNotIn("environment", job)
                     self.assertNotIn("secrets", job)
+                    if path.name in {"upstream-audio.yml", "upstream-wifi.yml"} and name == "propose":
+                        continue
                     self.assertNotIn("uses", job)
                     self.assertEqual(job["runs-on"], "ubuntu-24.04")
                     for permission, level in job.get("permissions", {}).items():

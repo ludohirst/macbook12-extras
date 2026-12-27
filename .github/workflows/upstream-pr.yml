@@ -1,0 +1,76 @@
+name: Verify upstream GitHub App
+
+on:
+  workflow_dispatch:
+  workflow_call:
+    inputs:
+      driver:
+        required: true
+        type: string
+      pins:
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  app:
+    if: >-
+      github.repository == 'ludohirst/macbook12-extras' && github.ref == 'refs/heads/main' &&
+      (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
+    environment: upstream-driver
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    concurrency:
+      group: upstream-pr-${{ inputs.driver || 'verify' }}
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Recreate the update from validated fields on main
+        if: github.event_name == 'schedule'
+        env:
+          DRIVER: ${{ inputs.driver }}
+          PINS: ${{ inputs.pins }}
+        run: |
+          python3 scripts/upstream/pins.py apply "$DRIVER" "$PINS"
+          git diff --check
+          git diff --stat
+
+      - name: Request write access to contents and pull requests for this repository
+        id: app
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        with:
+          client-id: ${{ vars.UPSTREAM_APP_CLIENT_ID }}
+          private-key: ${{ secrets.UPSTREAM_APP_PRIVATE_KEY }}
+          permission-contents: write
+          permission-pull-requests: write
+
+      - name: Verify the installation, repository scope and Git access
+        id: verify
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          APP_SLUG: ${{ steps.app.outputs.app-slug }}
+        run: |
+          gh api installation/repositories | jq -e --arg repo "$GITHUB_REPOSITORY" \
+            '.total_count == 1 and .repositories[0].full_name == $repo' >/dev/null
+          bot_id=$(gh api "users/$APP_SLUG%5Bbot%5D" --jq .id)
+          [[ $bot_id =~ ^[0-9]+$ ]]
+          echo "bot_id=$bot_id" >> "$GITHUB_OUTPUT"
+          gh api "repos/$GITHUB_REPOSITORY/pulls?per_page=1" --silent
+          gh auth setup-git
+          git push --dry-run origin HEAD:refs/heads/automation/verify-upstream-app
+          echo "Verified $APP_SLUG for $GITHUB_REPOSITORY only." >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Open or refresh the driver PR
+        if: github.event_name == 'schedule'
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          APP_SLUG: ${{ steps.app.outputs.app-slug }}
+          BOT_ID: ${{ steps.verify.outputs.bot_id }}
+          DRIVER: ${{ inputs.driver }}
+        run: bash scripts/upstream/propose.sh "$DRIVER"

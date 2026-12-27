@@ -1,4 +1,4 @@
-name: Preview Fedora Wi-Fi and audio headers
+name: Check Fedora Wi-Fi and audio headers
 
 on:
   workflow_dispatch:
@@ -14,6 +14,8 @@ jobs:
     if: github.repository == 'ludohirst/macbook12-extras'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
+    outputs:
+      pins: ${{ steps.pin.outputs.pins }}
     steps:
       - name: Check out source pins
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -43,8 +45,24 @@ jobs:
             ${{ steps.preview.outputs.directory }}/*.patch
           if-no-files-found: error
           retention-days: 14
-      - name: Flag Fedora Wi-Fi changes for review
+      - name: Read the new Wi-Fi pin if both patches apply
+        id: pin
         if: github.event_name == 'schedule' && steps.preview.outputs.changed == 'true'
+        env:
+          PATCH: ${{ steps.preview.outputs.directory }}/wifi-update.patch
         run: |
-          echo '::error::Wi-Fi sources or patches need review. Check report.md in the fedora-source-preview artifact.'
-          exit 1
+          if [[ ! -s $PATCH ]]; then
+            echo '::error::Check the Fedora preview for a conflicting patch or an upstream fix.'
+            exit 1
+          fi
+          git apply --include=packages/wifi/src/sources.lock "$PATCH"
+          pins=$(python3 scripts/upstream/pins.py read wifi)
+          echo "pins=$pins" >> "$GITHUB_OUTPUT"
+
+  propose:
+    needs: preview
+    if: github.event_name == 'schedule' && needs.preview.outputs.pins != ''
+    uses: $/.github/workflows/upstream-pr.yml
+    with:
+      driver: wifi
+      pins: ${{ needs.preview.outputs.pins }}
