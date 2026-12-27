@@ -13,13 +13,7 @@ ENTRYPOINT ["python3", "/copr.py"]
 DOCKER
         exit 0
         ;;
-    source-check)
-        "$engine" build --tag macbook12-source-check -f - containers/fedora45 <<'DOCKER'
-FROM macbook12-fedora45
-RUN dnf -y --setopt=install_weak_deps=False install cpio xz tar diffutils grep git-core gawk
-DOCKER
-        exit 0
-        ;;
+    source-check) exec scripts/ci/driver-sources.sh image ;;
     integration) ;;
     *) echo "Usage: $0 {source-check|integration|copr}" >&2; exit 2 ;;
 esac

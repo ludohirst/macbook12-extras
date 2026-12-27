@@ -10,6 +10,8 @@ from pathlib import Path
 import re
 import subprocess
 
+import yaml
+
 from scripts.ci.packages import discover, packit_config
 
 WORKFLOW = ".github/workflows/fedora45.yml"
@@ -17,17 +19,30 @@ TRUSTED_EVENTS = {"push", "workflow_dispatch", "schedule"}
 MAX_AGE = dt.timedelta(days=7)
 ARCHIVE_DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
 SHARED = (
-    "scripts/build", "scripts/ci/packages.py", "scripts/ci/artifacts.py", "containers/fedora45",
-    "containers/packit", WORKFLOW,
+    "scripts/build", "scripts/ci/packages.py", "scripts/ci/artifacts.py", "scripts/ci/setup-runner.sh",
+    "containers/fedora45", "containers/packit", ":(exclude)containers/packit/grype.yaml", WORKFLOW,
 )
 DRIVER_ONLY = {"scripts/build/" + name for name in (
     "verify-module-signature.py", "kernel-cache.sh", "select-test-kernels.sh", "target.sh"
 )}
+PUBLICATION_FIELDS = {"job", "trigger", "branch", "owner", "project", "targets", "packages"}
+
+
+def build_workflow_digest(path):
+    # Integration and publication run against the selected artifacts, including reused ones.
+    workflow = yaml.load(path.read_bytes(), Loader=yaml.BaseLoader)
+    jobs = workflow["jobs"]
+    return fingerprint({
+        "env": workflow.get("env"), "defaults": workflow.get("defaults"),
+        "permissions": workflow.get("permissions"),
+        "plan": jobs["plan"], "packages": jobs["packages"],
+    })
 
 
 def inputs(root, target):
     package = target["id"]
     kernels = []
+    extra = []
     if target["type"] == "akmod":
         kernels = (root / "dist/targets/kernels.txt").read_text().splitlines()
         if len(kernels) != 2 or kernels[0] == kernels[1] or not all(
@@ -35,10 +50,7 @@ def inputs(root, target):
         ):
             raise ValueError("Expected two distinct Fedora 45 x86_64 kernels")
 
-    extra = []
-    if target["type"] == "akmod":
-        extra = ["scripts/ci/driver-sources.sh", "scripts/ci/build-test-image.sh",
-                 "scripts/ci/audit.sh", ".gitleaks.toml", "containers/audit",
+        extra = ["scripts/ci/driver-sources.sh", "scripts/ci/audit.sh", ".gitleaks.toml", "containers/audit",
                  f"scripts/upstream/{package}*.sh"]
     paths = subprocess.check_output(
         ["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard",
@@ -52,11 +64,13 @@ def inputs(root, target):
         path = root / name
         if path.is_symlink() or not path.is_file():
             raise ValueError(f"Invalid build input: {name}")
-        files[name] = {
-            "sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
-            "executable": bool(path.stat().st_mode & 0o100),
-        }
+        digest = build_workflow_digest(path) if name == WORKFLOW else hashlib.sha256(path.read_bytes()).hexdigest()
+        files[name] = {"sha256": digest, "executable": bool(path.stat().st_mode & 0o100)}
     config = packit_config(root)
+    # Only the ignored COPR job is publication metadata. Keep any new build settings.
+    if all(job.get("job") == "copr_build" and job.get("trigger") == "ignore" and job.keys() <= PUBLICATION_FIELDS
+           for job in config.get("jobs", [])):
+        config.pop("jobs", None)
     config["packages"] = {package: config["packages"][package]}
     return {"package": target, "packit": config, "kernels": kernels, "files": files}
 

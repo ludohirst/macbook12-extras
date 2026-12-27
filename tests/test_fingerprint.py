@@ -18,6 +18,9 @@ class InputTest(unittest.TestCase):
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name)
         subprocess.run(["git", "init", "-q", self.root], check=True)
+        self.workflow = self.root / WORKFLOW
+        self.workflow.parent.mkdir(parents=True)
+        self.workflow.write_text("jobs: {plan: {}, packages: {}}\n")
         self.config = {"packages": {}, "jobs": []}
         for name in ("audio", "wifi"):
             self.config["packages"][name] = {
@@ -35,9 +38,12 @@ class InputTest(unittest.TestCase):
         self.targets.write_text("7.2.11-300.fc45.x86_64\n7.3.11-300.fc45.x86_64\n")
         self.original = self.digest()
 
-    def digest(self, index=0):
+    def package_inputs(self, index=0):
         (self.root / ".packit.yaml").write_text(yaml.safe_dump(self.config))
-        return fingerprint(inputs(self.root, discover(self.root)[index]))
+        return inputs(self.root, discover(self.root)[index])
+
+    def digest(self, index=0):
+        return fingerprint(self.package_inputs(index))
 
     def test_ignore_other_packages_and_their_tests(self):
         (self.root / "packages/wifi/src/sources.lock").write_text("new pin")
@@ -51,11 +57,41 @@ class InputTest(unittest.TestCase):
         self.assertNotEqual(self.original, self.digest())
         self.assertNotEqual(wifi, self.digest(1))
 
+    def test_publication_and_integration_preserve_build_inputs(self):
+        before = [self.package_inputs(i) for i in range(2)]
+        self.config["jobs"] = [{
+            "job": "copr_build", "trigger": "ignore", "packages": ["wifi"], "branch": "main",
+            "owner": "owner", "project": "testing", "targets": ["fedora-45-x86_64"],
+        }]
+        self.workflow.write_text("""
+jobs:
+  plan: {}
+  packages: {}
+  integration:
+    steps: [{run: test-install}]
+  publish:
+    steps: [{run: upload}]
+""")
+        self.assertEqual(before, [self.package_inputs(i) for i in range(2)])
+
+    def test_unknown_packit_job_settings_still_invalidate_artifacts(self):
+        self.config["jobs"] = [{"job": "copr_build", "trigger": "ignore", "actions": {"create-archive": "new"}}]
+        self.assertNotEqual(self.original, self.digest())
+
+    def test_build_workflow_changes_invalidate_artifacts(self):
+        for change in ({"env": {"FLAGS": "new"}}, {"defaults": {"run": {"shell": "sh"}}},
+                       {"permissions": {"contents": "read"}},
+                       {"jobs": {"plan": {"runs-on": "new"}, "packages": {}}},
+                       {"jobs": {"plan": {}, "packages": {"steps": [{"run": "build"}]}}}):
+            with self.subTest(change=change):
+                self.workflow.write_text(yaml.safe_dump({"jobs": {"plan": {}, "packages": {}}} | change))
+                self.assertNotEqual(self.original, self.digest())
+
     def test_include_package_contents_modes_and_shared_infrastructure(self):
         for name in ("packages/audio/src/sources.lock", "tests/audio/install.sh",
                      "packages/audio/audio-kmod.spec", "scripts/build/kernel-cache.sh",
-                     "scripts/ci/packages.py", "scripts/ci/artifacts.py", "containers/fedora45/Dockerfile",
-                     "containers/packit/Dockerfile", WORKFLOW):
+                     "scripts/ci/packages.py", "scripts/ci/artifacts.py", "scripts/ci/setup-runner.sh",
+                     "containers/fedora45/Dockerfile", "containers/packit/Dockerfile"):
             with self.subTest(name=name):
                 path = self.root / name
                 path.parent.mkdir(exist_ok=True, parents=True)
@@ -68,7 +104,6 @@ class InputTest(unittest.TestCase):
 
     def test_driver_source_preparation(self):
         for script, affected in (("scripts/ci/driver-sources.sh", (0, 1)),
-                                 ("scripts/ci/build-test-image.sh", (0, 1)),
                                  ("scripts/ci/audit.sh", (0, 1)),
                                  (".gitleaks.toml", (0, 1)),
                                  ("containers/audit/Dockerfile", (0, 1)),
@@ -90,14 +125,16 @@ class InputTest(unittest.TestCase):
         before = self.digest()
         self.targets.unlink()
         (self.root / "scripts/ci").mkdir(parents=True)
-        (self.root / "scripts/ci/build-test-image.sh").touch()
+        (self.root / "scripts/ci/driver-sources.sh").touch()
         self.assertEqual(before, self.digest())
         self.assertEqual(inputs(self.root, discover(self.root)[0])["kernels"], [])
         (self.root / "tests/audio/dependencies.txt").write_text("systemd")
         self.assertNotEqual(before, self.digest())
 
     def test_unrelated_checks_do_not_recompile_drivers(self):
-        for name in ("tests/diagnostics.sh", "Justfile", "scripts/ci/integration.sh", "tools/check.sh"):
+        for name in ("tests/diagnostics.sh", "Justfile", "scripts/ci/integration.sh", "tools/check.sh",
+                     "scripts/ci/build-test-image.sh", "scripts/ci/copr.py", "scripts/ci/publication.py",
+                     "containers/packit/grype.yaml"):
             path = self.root / name
             path.parent.mkdir(exist_ok=True, parents=True)
             path.touch()

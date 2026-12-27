@@ -12,6 +12,7 @@ on:
       - tests/*/dependencies.txt
       - scripts/ci/build-test-image.sh
       - scripts/ci/copr.py
+      - scripts/ci/driver-sources.sh
       - scripts/ci/packages.py
       - scripts/ci/scan-images.sh
       - scripts/ci/setup-runner.sh
@@ -25,6 +26,7 @@ on:
       - tests/*/dependencies.txt
       - scripts/ci/build-test-image.sh
       - scripts/ci/copr.py
+      - scripts/ci/driver-sources.sh
       - scripts/ci/packages.py
       - scripts/ci/scan-images.sh
       - scripts/ci/setup-runner.sh

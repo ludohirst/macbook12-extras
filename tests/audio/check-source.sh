@@ -7,7 +7,7 @@ fixture=$(mktemp -d)
 trap 'rm -rf -- "$fixture"' EXIT
 cd "$fixture"
 mkdir -p scripts/{ci,upstream} packages/audio/src
-cp "$root"/scripts/ci/{driver-sources,build-test-image}.sh scripts/ci/
+cp "$root/scripts/ci/driver-sources.sh" scripts/ci/
 cp "$root/scripts/upstream/audio-sources.sh" scripts/upstream/
 script=scripts/upstream/audio-sources.sh
 lock=packages/audio/src/sources.lock

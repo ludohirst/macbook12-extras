@@ -3,7 +3,19 @@
 set -euo pipefail
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.."
 engine=${CONTAINER_ENGINE:-docker}
+
+build_image() {
+    "$engine" build --tag macbook12-source-check -f - containers/fedora45 <<'DOCKER'
+FROM macbook12-fedora45
+RUN dnf -y --setopt=install_weak_deps=False install cpio xz tar diffutils grep git-core gawk
+DOCKER
+}
+
 case ${1:-} in
+    image)
+        build_image
+        exit 0
+        ;;
     audio)
         id=audio
         script=scripts/upstream/audio-sources.sh
@@ -14,7 +26,7 @@ case ${1:-} in
         script=scripts/upstream/wifi.sh
         files=(brcmfmac.tar.xz)
         ;;
-    *) echo "Usage: $0 {audio|wifi|preview-wifi}" >&2; exit 2 ;;
+    *) echo "Usage: $0 {image|audio|wifi|preview-wifi}" >&2; exit 2 ;;
 esac
 
 hash=$("$script" check)
@@ -41,7 +53,7 @@ if ! verify "$cache" >/dev/null 2>&1; then
 fi
 if [[ $1 == preview-wifi ]]; then scripts/build/fedora45.sh image; fi
 if [[ -n $temp || $1 == preview-wifi ]]; then
-    scripts/ci/build-test-image.sh source-check >&2
+    build_image >&2
 fi
 if [[ -n $temp ]]; then
     "${run[@]}" -v "$temp:/out:rw,z" macbook12-source-check "/$script" prepare /out >&2

@@ -124,7 +124,7 @@ preview 1 unsupported
 echo 'Wi-Fi extraction, source drift and upstream patch checks passed.'
 
 mkdir -p scripts/ci containers/fedora45
-cp "$root"/scripts/ci/{driver-sources,build-test-image}.sh scripts/ci/
+cp "$root/scripts/ci/driver-sources.sh" scripts/ci/
 cat > engine <<'SH'
 #!/usr/bin/env bash
 set -euo pipefail
