@@ -19,7 +19,11 @@ sudo dnf install macbook12-nvme
 reset wifi on suspend and resume
 sudo dnf install macbook12-wifi-suspend
 
-keep facetime hd out of the initramfs (driver and firmware needed separately)
+speed up wake from deep sleep by bringing the other cpus back online after resume
+sudo dnf install macbook12-cpu-resume
+
+keep facetime hd out of the initramfs and reload the idle camera in the background after deep sleep
+the driver and firmware are needed separately
 sudo dnf install macbook12-camera-config
 
 the wifi akmod and camera config rebuild the initramfs on first install if needed

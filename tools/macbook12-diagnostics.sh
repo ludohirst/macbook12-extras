@@ -12,6 +12,9 @@ field() {
 printf 'Model  %s\n' "$(field /sys/class/dmi/id/product_name)"
 printf 'Kernel  %s\n' "$(uname -r || echo unavailable)"
 printf 'Sleep modes (selected in brackets)  %s\n' "$(field /sys/power/mem_sleep)"
+printf 'Online CPUs  %s\n' "$(field /sys/devices/system/cpu/online)"
+if [[ -e /run/macbook12-cpu-resume.pending ]]; then echo 'CPU recovery pending'; fi
+if [[ -e /run/macbook12-camera-resume.pending ]]; then echo 'Camera recovery pending'; fi
 ssd=/sys/bus/pci/devices/0000:01:00.0
 if [[ $(field "$ssd/vendor") == 0x106b && $(field "$ssd/device") == 0x2003 ]]; then
     printf 'Apple SSD D3cold allowed  %s\n' "$(field "$ssd/d3cold_allowed")"
@@ -45,7 +48,7 @@ done
 
 printf '\nLocal configuration files present\n'
 found=no
-for path in /etc/macbook12-tweaks/{nvme,camera,wifi-suspend}.disabled \
+for path in /etc/macbook12-tweaks/{nvme,camera,cpu-resume,wifi-suspend}.disabled \
     /etc/systemd/system/{nvme-disable-d3cold,macbook12-nvme,macbook12-wifi-suspend,macbook12-wifi-recovery}.service \
     /etc/dracut.conf.d/90-facetimehd-late-load.conf /etc/NetworkManager/conf.d/95-eduroam-wpa-supplicant.conf; do
     if [[ -e $path || -L $path ]]; then

@@ -1,0 +1,34 @@
+#!/usr/bin/bash
+# SPDX-License-Identifier: MIT
+set -euo pipefail
+
+state=/run/macbook12-camera-resume.pending
+model=/sys/class/dmi/id/product_name
+camera=/sys/bus/pci/drivers/facetimehd/0000:03:00.0
+refs=/sys/module/facetimehd/refcnt
+[[ -r $model && $(< "$model") == MacBook10,1 ]] || exit 0
+
+case ${1-} in
+    pre)
+        [[ ! -e $state && ! -e /etc/macbook12-tweaks/camera.disabled &&
+           -r /sys/power/mem_sleep && $(< /sys/power/mem_sleep) == *'[deep]'* &&
+           -d $camera && -r $refs && $(< "$refs") == 0 ]] || exit 0
+        module=$(modinfo -F filename facetimehd) || exit 0
+        [[ -f $module ]] || exit 0
+
+        # rmmod leaves dependencies alone and refuses a camera opened after the check.
+        : > "$state"
+        if ! rmmod facetimehd; then
+            rm -- "$state"
+        fi
+        ;;
+    post)
+        [[ -e $state ]] || exit 0
+        if [[ ! -d $camera ]]; then
+            modprobe facetimehd
+            [[ -d $camera ]] || { echo 'FaceTime HD did not bind after resume.' >&2; exit 1; }
+        fi
+        rm -- "$state"
+        ;;
+    *) echo "Usage: $0 pre|post" >&2; exit 2 ;;
+esac

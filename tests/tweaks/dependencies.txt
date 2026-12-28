@@ -1,4 +1,6 @@
 bash
 coreutils
 dracut
+kmod
 systemd
+systemd-udev

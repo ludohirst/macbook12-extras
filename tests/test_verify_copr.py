@@ -15,24 +15,31 @@ class VerifyCoprTest(unittest.TestCase):
         self.plan = self.root / "plan"
         self.audio = self.driver("audio", "macbook12-audio", "0.1-9.fc45")
         self.wifi = self.driver("wifi", "macbook12-wifi", "1.0-6.fc45")
-        tweaks = self.root / "macbook12-tweaks-1.2-5.fc45.src.rpm"
-        tweaks.write_text("macbook12-tweaks 1 0:1.2-5.fc45\n")
+        tweaks = self.root / "macbook12-tweaks-1.3-1.fc45.src.rpm"
+        tweaks.write_text("macbook12-tweaks 1 0:1.3-1.fc45\n")
         digest = hashlib.sha256(tweaks.read_bytes()).hexdigest()
         self.plan.write_text(self.audio + self.wifi +
                              f"tweaks macbook12-tweaks {tweaks.name} {digest} noarch "
-                             "macbook12-nvme macbook12-camera-config macbook12-wifi-suspend\n")
+                             "macbook12-nvme macbook12-camera-config macbook12-cpu-resume macbook12-wifi-suspend\n")
         self.commands = self.root / "commands"
         self.installed = self.root / "installed"
         self.installed.write_text(
             "macbook12-audio-0:0.1-9.fc45.x86_64\nakmod-macbook12-audio-0:0.1-9.fc45.x86_64\n"
             "macbook12-wifi-0:1.0-6.fc45.x86_64\nakmod-macbook12-wifi-0:1.0-6.fc45.x86_64\n"
             "kmod-macbook12-audio-0:0.1-9.fc45.x86_64\nkmod-macbook12-wifi-0:1.0-6.fc45.x86_64\n"
-            "macbook12-nvme-0:1.2-5.fc45.noarch\nmacbook12-camera-config-0:1.2-5.fc45.noarch\n"
-            "macbook12-wifi-suspend-0:1.2-5.fc45.noarch\n"
+            "macbook12-nvme-0:1.3-1.fc45.noarch\nmacbook12-camera-config-0:1.3-1.fc45.noarch\n"
+            "macbook12-wifi-suspend-0:1.3-1.fc45.noarch\nmacbook12-cpu-resume-0:1.3-1.fc45.noarch\n"
         )
         self.available = self.root / "available"
         self.available.write_text(self.installed.read_text())
         self.baseline = self.root / "baseline"
+        self.sources = self.root / "public-sources"
+        self.sources.write_text(
+            "macbook12-audio-kmod\nakmod-macbook12-audio = 0.1-9.fc45\nkmod-macbook12-audio = 0.1-9.fc45\n"
+            "macbook12-audio = 0.1-9.fc45\n\nmacbook12-wifi-kmod\nakmod-macbook12-wifi = 1.0-6.fc45\n"
+            "kmod-macbook12-wifi = 1.0-6.fc45\nmacbook12-wifi = 1.0-6.fc45\n\nmacbook12-tweaks\n"
+            "macbook12-camera-config = 1.2-6.fc45\nmacbook12-nvme = 1.2-6.fc45\nmacbook12-wifi-suspend = 1.2-6.fc45\n"
+        )
         for name, body in {
             "sleep": ":",
             "rpm": """
@@ -47,7 +54,9 @@ fi""",
 echo "$*" >> "$fixture/commands"
 if [[ $* == *repoquery* ]]; then
     if [[ ! -e $fixture/retry ]]; then touch "$fixture/retry"; exit 1; fi
-    if [[ -e $fixture/baseline && $* == *--repo=copr:* ]]; then
+    if [[ $* == *--arch=src* && $* == *--repo=copr:* ]]; then
+        cat "$fixture/public-sources"
+    elif [[ -e $fixture/baseline && $* == *--repo=copr:* ]]; then
         cat "$fixture/baseline"
     else
         cat "$fixture/available"
@@ -126,6 +135,37 @@ fi""",
         self.assertNotEqual(self.verify("upgrade").returncode, 0)
         self.assertNotIn("copr-stage", self.commands.read_text())
 
+    def test_upgrade_preserves_existing_packages_and_installs_new_cpu_rpm(self):
+        cpu = "macbook12-cpu-resume-0:1.3-1.fc45.noarch"
+        old = self.installed.read_text().replace(cpu + "\n", "").replace("1.3-1", "1.2-6")
+        self.baseline.write_text(old)
+        run = self.verify("upgrade")
+        self.assertEqual(run.returncode, 0, run.stderr)
+        initial, upgrade, add = [line for line in self.commands.read_text().splitlines() if "--from-repo" in line]
+        self.assertNotIn("macbook12-cpu-resume", initial.split("--from-repo=")[1])
+        self.assertNotIn(cpu, upgrade)
+        self.assertIn("upgrade --no-allow-downgrade --from-repo=copr-stage", upgrade)
+        for nevra in self.installed.read_text().splitlines():
+            if nevra != cpu:
+                self.assertIn(nevra, upgrade)
+        self.assertIn("copr-stage.pkg_gpgcheck=1", add)
+        self.assertIn("--disable-repo=copr:copr.fedorainfracloud.org:owner:project", add)
+        self.assertTrue(add.endswith("install --no-allow-downgrade --from-repo=copr-stage " + cpu))
+        self.installed.write_text(self.installed.read_text().replace(cpu + "\n", ""))
+        (self.root / "upgraded").unlink()
+        self.assertNotEqual(self.verify("upgrade").returncode, 0)
+
+    def test_missing_rpm_rejected_when_already_declared_or_sources_inconsistent(self):
+        self.baseline.write_text("".join(line for line in self.available.read_text().splitlines(True)
+                                         if "cpu-resume" not in line).replace("1.3-1", "1.2-6"))
+        public = self.sources.read_text()
+        for metadata in (public + "macbook12-cpu-resume = 1.2-6.fc45\n", public + "other = 1.2-6.fc45\n",
+                         public.split("macbook12-tweaks")[0], public.replace("macbook12-nvme", "different"), ""):
+            with self.subTest(metadata=metadata):
+                self.sources.write_text(metadata)
+                self.assertNotEqual(self.verify("upgrade").returncode, 0)
+                self.assertNotIn("--from-repo", self.commands.read_text())
+
     def test_upgrade_leaving_newer_installed_packages_fails(self):
         self.baseline.write_text(self.available.read_text().replace("6.fc45", "7.fc45"))
         self.installed.write_text(self.baseline.read_text())
@@ -176,7 +216,7 @@ fi""",
         self.assertNotIn("--from-repo", self.commands.read_text())
 
     def test_missing_tweak_or_metapackage_never_installs(self):
-        for name in ("macbook12-wifi-suspend", "kmod-macbook12-audio"):
+        for name in ("macbook12-wifi-suspend", "kmod-macbook12-audio", "macbook12-cpu-resume"):
             with self.subTest(name=name):
                 self.available.write_text("".join(line for line in self.installed.read_text().splitlines(True)
                                                   if not line.startswith(name + "-")))

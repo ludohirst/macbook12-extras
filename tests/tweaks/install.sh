@@ -9,9 +9,9 @@ base=/usr/libexec/macbook12-tweaks
 units=/usr/lib/systemd/system
 camera=/usr/lib/dracut/dracut.conf.d/90-facetimehd-late-load.conf
 rpms=("$1"/*.noarch.rpm)
-test "${#rpms[@]}" -eq 3
+test "${#rpms[@]}" -eq 4
 rpm -qpl "${rpms[@]}" | awk '
-    /^\/usr\/libexec\/macbook12-tweaks(\/macbook12-(nvme|wifi-suspend))?$/ {next}
+    /^\/usr\/libexec\/macbook12-tweaks(\/macbook12-(nvme|wifi-suspend|camera-resume|cpu-resume))?$/ {next}
     /^\/usr\/(lib|share)\// {next}
     {print "Unexpected payload path", $0; exit 1}
 '
@@ -39,7 +39,21 @@ verify_service() {
     systemd-analyze verify --man=no --recursive-errors=no "$unit"
 }
 
-for name in macbook12-{nvme,wifi-suspend,camera-config}; do
+verify_pending() {
+    local state=/run/$1 result
+    [[ ! -e $state && ! -L $state ]]
+    printf '%s\n' pending > "$state"
+    if result=$(rpm -e "$name" 2>&1) || [[ $result != *"$2 recovery pending"* ]]; then
+        echo "Expected pending recovery to block removal, got: $result" >&2
+        exit 1
+    fi
+    rpm -V "$name"
+    test -s "$state"
+    rm -- "$state"
+    echo "Verified pending $2 recovery prevents removal."
+}
+
+for name in macbook12-{nvme,wifi-suspend,cpu-resume,camera-config}; do
     dnf -y --nogpgcheck --disablerepo='*' --setopt=install_weak_deps=False install "$1/$name"-*.noarch.rpm
     rpm -V "$name"
     test ! -e /etc/macbook12-tweaks
@@ -58,24 +72,24 @@ for name in macbook12-{nvme,wifi-suspend,camera-config}; do
             ;;
         macbook12-wifi-suspend)
             verify_service macbook12-wifi-recovery systemd-suspend.service macbook12-wifi-suspend
-            # Simulate a pending wake without invoking either hardware helper.
-            state=/run/macbook12-wifi-suspend.device
-            [[ ! -e $state && ! -L $state ]]
-            echo 0000:02:00.0 > "$state"
-            if result=$(rpm -e "$name" 2>&1) || [[ $result != *'Wi-Fi recovery pending'* ]]; then
-                echo "Expected pending recovery to block removal, got: $result" >&2
-                exit 1
-            fi
-            rpm -V "$name"
-            test -s "$state"
-            rm -- "$state"
-            echo 'Verified pending Wi-Fi recovery prevents removal.'
+            verify_pending macbook12-wifi-suspend.device Wi-Fi
+            ;;
+        macbook12-cpu-resume)
+            dropin=$units/systemd-suspend.service.d/50-macbook12-cpu-resume.conf
+            verify_owner "$base/$name" "$dropin"
+            test -x "$base/$name"
+            cmp "$base/$name" "$name"
+            cmp "$dropin" "${dropin##*/}"
+            systemd-analyze verify --man=no --recursive-errors=no "$units/systemd-suspend.service"
+            verify_pending macbook12-cpu-resume.pending CPU
             ;;
         macbook12-camera-config)
             cmp <(printf 'fix=camera\n'; cat ../../../scripts/build/first-install-dracut.sh) \
                 <(rpm -q --qf '%{POSTTRANS}' "$name")
             verify_owner "$camera"
             cmp "$camera" "${camera##*/}"
+            verify_service macbook12-camera-resume systemd-suspend.service macbook12-camera-resume
+            verify_pending macbook12-camera-resume.pending Camera
             ;;
     esac
     files=$(rpm -q --qf '[%{FILEMODES:perms} %{FILENAMES}\n]' "$name")
