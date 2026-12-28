@@ -81,6 +81,9 @@ if [[ $PACKAGE_TYPE == akmod ]]; then
     kernel_mounts
     test -d "$cache"
     mounts+=(-v "$cache:/kernel-cache:ro")
+    if [[ ${GITHUB_ACTIONS:-} == true && ${GITHUB_EVENT_NAME:-} == pull_request ]]; then
+        mounts+=(--env AKMOD_CHECK=pr)
+    fi
 fi
 mkdir -p dist
 if [[ -n ${BATCH_OUTPUT:-} ]]; then
