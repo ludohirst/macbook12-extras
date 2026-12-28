@@ -41,11 +41,13 @@ read_targets() {
 stage() {
     test "$(rpm -E '%fedora')" = 45
     test "$(uname -m)" = x86_64
-    local deps tools=(kmod kmodtool gcc make elfutils-libelf-devel patch)
-    if [[ $PACKAGE_TYPE == akmod ]]; then
-        deps=(akmods distribution-gpg-keys gzip openssl "${tools[@]}")
-    else
+    local deps=() tools=(kmod kmodtool gcc make elfutils-libelf-devel patch)
+    if [[ -f $tests/dependencies.txt ]]; then
         mapfile -t deps < "$tests/dependencies.txt"
+    fi
+    if [[ $PACKAGE_TYPE == akmod ]]; then
+        deps+=(akmods distribution-gpg-keys gzip openssl "${tools[@]}")
+    else
         deps+=(diffutils grep)
     fi
     dnf -y --setopt=install_weak_deps=False install mock python3-rpm rpm-build xz zstd "${deps[@]}"
@@ -89,6 +91,7 @@ verify_mock() {
         [[ $file != */* ]]
         path="$package_dir/src/$file"
         if [[ $file == "$SPEC" ]]; then path="$package_dir/$SPEC"; fi
+        if [[ $file == first-install-dracut.sh ]]; then path="scripts/build/$file"; fi
         printf '%s  %s\n' "$digest" "$path" | sha256sum --check --strict
     done
     sha256sum "$srpm" > "$output/tested-srpm.sha256"

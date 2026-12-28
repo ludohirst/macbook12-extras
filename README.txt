@@ -22,9 +22,6 @@ sudo dnf install macbook12-wifi-suspend
 keep facetime hd out of the initramfs (driver and firmware needed separately)
 sudo dnf install macbook12-camera-config
 
-if you installed either akmod, wait for it to finish building
+the wifi akmod and camera config rebuild the initramfs on first install if needed
 
-for the wifi akmod or camera config, rebuild the initramfs
-sudo dracut --force --kver "$(uname -r)"
-
-then reboot
+if you installed either akmod, wait for it to finish building before rebooting

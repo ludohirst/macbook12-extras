@@ -4,7 +4,7 @@ set -euo pipefail
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.."
 src=packages/tweaks/src
 diff -u <(awk '/^Source[0-9]+:/ {print $2}' packages/tweaks/macbook12-tweaks.spec | sort) \
-        <(cd "$src" && printf '%s\n' * | sort)
+        <(cd "$src" && printf '%s\n' * first-install-dracut.sh | sort)
 grep -Fxq 'Copyright (c) 2026 Ludo Hirst' "$src/LICENSE"
 grep -Fxq 'Copyright (c) David Heinemeier Hansson' "$src/LICENSE.omarchy"
 for file in "$src"/{macbook12-nvme,macbook12-wifi-suspend,90-facetimehd-late-load.conf}; do

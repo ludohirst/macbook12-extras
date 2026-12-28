@@ -3,7 +3,7 @@
 
 Name:           macbook12-tweaks
 Version:        1.2
-Release:        5%{?dist}
+Release:        6%{?dist}
 Summary:        Independent hardware fixes for MacBook10,1
 License:        MIT
 Source0:        macbook12-nvme
@@ -13,6 +13,7 @@ Source3:        macbook12-wifi-recovery.service
 Source4:        90-facetimehd-late-load.conf
 Source5:        LICENSE
 Source6:        LICENSE.omarchy
+Source7:        first-install-dracut.sh
 BuildArch:      noarch
 
 %description
@@ -63,6 +64,9 @@ for script in %{SOURCE0} %{SOURCE2} %{SOURCE4}; do
     bash -n "$script"
 done
 
+%posttrans -n macbook12-camera-config -p /usr/bin/bash -f %{SOURCE7}
+fix=camera
+
 %preun -n macbook12-wifi-suspend
 # A failed wake still needs the recovery helper. Never detach a device here.
 if [ "$1" = 0 ] && [ -s /run/macbook12-wifi-suspend.device ]; then
@@ -91,6 +95,9 @@ fi
 %{units}/systemd-suspend.service.wants/macbook12-wifi-recovery.service
 
 %changelog
+* Mon Dec 28 2026 Ludo Hirst - 1.2-6
+- Remove early FaceTime HD loading from the boot image on first install.
+
 * Sun Dec 27 2026 Ludo Hirst - 1.2-5
 - License the tweaks under MIT and ship the license with each package.
 

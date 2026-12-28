@@ -5,11 +5,12 @@
 
 Name:           %{kmodname}-kmod
 Version:        1.0
-Release:        6%{?dist}
+Release:        7%{?dist}
 Summary:        MacBook10,1 BCM4350 rev 5 enterprise Wi-Fi fix
 License:        ISC AND GPL-2.0-or-later
 Source0:        brcmfmac.tar.xz
 Source1:        cfg80211-api.sh
+Source2:        first-install-dracut.sh
 Patch0:         0001-brcmfmac-bcm4350-sha256-auth.patch
 Patch1:         0002-brcmfmac-linux-7.2-cfg80211.patch
 BuildRequires:  elfutils-libelf-devel, gcc, kmod, kmodtool, make, patch
@@ -23,6 +24,7 @@ for MacBook10,1 firmware 01-c45b39d6.
 %if "%{?kernels}" == ""
 %package -n %{kmodname}
 Summary:        Prefer the MacBook Wi-Fi module when built for this kernel
+Requires(posttrans): dracut
 Provides:       %{kmodname}-kmod-common = %{version}-%{release}
 
 %description -n %{kmodname}
@@ -70,6 +72,9 @@ install -Dm0644 %{driverdir}/brcmfmac.ko \
 %endif
 
 %if "%{?kernels}" == ""
+%posttrans -n %{kmodname} -p /usr/bin/bash -f %{SOURCE2}
+fix=wifi
+
 %files -n %{kmodname}
 %license LICENSES/preferred/GPL-2.0 LICENSES/deprecated/ISC
 %{_prefix}/lib/depmod.d/%{kmodname}.conf
@@ -77,6 +82,9 @@ install -Dm0644 %{driverdir}/brcmfmac.ko \
 %endif
 
 %changelog
+* Mon Dec 28 2026 Ludo Hirst - 1.0-7
+- Remove early brcmfmac loading from the boot image on first install.
+
 * Sun Dec 27 2026 Ludo Hirst - 1.0-6
 - Generate the driver archive and licence files from the signed Fedora kernel SRPM.
 
