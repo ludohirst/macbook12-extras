@@ -14,6 +14,20 @@ from scripts.ci.packages import discover, publication
 
 
 class SecurityPolicy(unittest.TestCase):
+    def test_only_cancel_superseded_pull_requests(self):
+        first_pr_run = "github.event_name == 'pull_request' && github.run_attempt == '1'"
+        names = set()
+        for filename in ("fedora45.yml", "container-security.yml"):
+            path = Path(".github/workflows") / filename
+            workflow = yaml.load(path.read_text(), Loader=yaml.BaseLoader)
+            self.assertIn("pull_request", workflow["on"])
+            self.assertEqual(workflow["concurrency"], {
+                "group": "${{ github.workflow }}-${{ " + first_pr_run + " && github.ref || github.run_id }}",
+                "cancel-in-progress": "${{ " + first_pr_run + " }}",
+            })
+            names.add(workflow["name"].casefold())
+        self.assertEqual(len(names), 2)
+
     def test_only_direct_publication_to_testing(self):
         config = yaml.safe_load(Path(".packit.yaml").read_text())
         self.assertTrue(config["preserve_spec"])
