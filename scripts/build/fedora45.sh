@@ -15,8 +15,8 @@ kernel_key() {
 
 # CI and batch builds already selected their kernels.
 prepare() {
-    scripts/build/fedora45.sh image
     if [[ $1 == akmod ]]; then
+        scripts/build/fedora45.sh image
         scripts/build/fedora45.sh select "$2"
         scripts/build/fedora45.sh fetch
     fi
@@ -105,12 +105,25 @@ if [[ $PACKAGE_ID == audio || $PACKAGE_ID == wifi ]]; then
 fi
 package_mount="$package:/project/packages/$PACKAGE_ID:ro,z"
 mkdir "$output/srpm" "$output/logs"
-"$engine" build --pull --tag macbook12-packit containers/packit
+if [[ -n ${RPM_BUILDERS:-} ]]; then
+    registry=ghcr.io/ludohirst/macbook12-extras
+    read -r packit builder <<< "$RPM_BUILDERS"
+    [[ $packit =~ ^"$registry/packit@sha256:"[0-9a-f]{64}$ &&
+       $builder =~ ^"$registry/mock@sha256:"[0-9a-f]{64}$ ]] || {
+        echo 'Expected Packit and Mock pinned by digest.' >&2
+        exit 1
+    }
+else
+    packit=macbook12-packit
+    builder=macbook12-mock
+    "$engine" build --pull --tag "$packit" containers/packit
+    "$engine" build --pull --tag "$builder" containers/mock
+fi
 "$engine" run --rm --network none --user "$(id -u):$(id -g)" --cap-drop ALL \
     --security-opt=no-new-privileges --env HOME=/tmp --env PACKAGE_ID \
     "${scripts[@]}" -v "$package_mount" \
     -v "$PWD/.packit.yaml:/project/.packit.yaml:ro,z" -v "$output/srpm:/srpm:rw,z" \
-    macbook12-packit /project/scripts/build/packit.sh |& tee "$output/logs/packit.log"
+    "$packit" /project/scripts/build/packit.sh |& tee "$output/logs/packit.log"
 
 "$engine" run --rm --privileged "${mounts[@]}" \
     -v "$output:/ci-output:rw" \
@@ -118,4 +131,4 @@ mkdir "$output/srpm" "$output/logs"
     -v "$package_mount" \
     --env PACKAGE_ID --env PACKAGE_TYPE --env SPEC --env KMOD_NAME --env MODULE_NAME \
     --env KERNEL_BUILD --env BUILD_COMMIT \
-    "$image" /project/scripts/build/run-build.sh "$1"
+    "$builder" /project/scripts/build/run-build.sh "$1"

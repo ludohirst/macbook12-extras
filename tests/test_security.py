@@ -24,9 +24,27 @@ class SecurityPolicy(unittest.TestCase):
             "group": "${{ github.workflow }}-${{ " + first_pr_run + " && github.ref || github.run_id }}",
             "cancel-in-progress": "${{ " + first_pr_run + " }}",
         })
-        self.assertIn("workflow_call", scan["on"])
-        self.assertNotIn("pull_request", scan["on"])
+        self.assertEqual(set(scan["on"]), {"schedule", "workflow_dispatch", "push"})
         self.assertNotIn("concurrency", scan)
+
+    def test_only_main_can_publish_scanned_builders(self):
+        workflows = Path(".github/workflows")
+        fedora = yaml.load((workflows / "fedora45.yml").read_text(), Loader=yaml.BaseLoader)
+        scan = yaml.load((workflows / "container-security.yml").read_text(), Loader=yaml.BaseLoader)
+        self.assertEqual(scan["on"]["push"]["branches"], ["main"])
+        job = scan["jobs"]["scan"]
+        self.assertEqual(job["if"], "github.repository == 'ludohirst/macbook12-extras' && github.ref == 'refs/heads/main'")
+        self.assertEqual(job["permissions"], {"actions": "read", "contents": "read", "packages": "write"})
+        check, push, record = job["steps"][-3:]
+        self.assertEqual(check["run"], "scripts/ci/scan-images.sh")
+        self.assertNotIn("continue-on-error", check)
+        self.assertEqual(push["run"], "python3 -m scripts.ci.builders publish")
+        self.assertNotIn("if", push)
+        self.assertEqual(record["with"]["name"], "${{ steps.publish.outputs.receipt }}")
+        pr = fedora["jobs"]["scan"]
+        self.assertEqual(pr["if"], "needs.plan.outputs.scan == 'true'")
+        self.assertEqual(pr["steps"][-1]["run"], check["run"])
+        self.assertEqual(fedora["jobs"]["packages"]["permissions"], {"contents": "read", "packages": "read"})
 
     def test_only_direct_publication_to_testing(self):
         config = yaml.safe_load(Path(".packit.yaml").read_text())
@@ -134,16 +152,13 @@ class SecurityPolicy(unittest.TestCase):
                 workflow = yaml.load(content, Loader=yaml.BaseLoader)
                 self.assertEqual(workflow["permissions"], {"contents": "read"})
                 events = {"push", "pull_request", "workflow_dispatch", "schedule"}
-                if path.name in {"upstream-pr.yml", "upstream-audio.yml", "upstream-wifi.yml", "container-security.yml"}:
+                if path.name in {"upstream-pr.yml", "upstream-audio.yml", "upstream-wifi.yml"}:
                     events.add("workflow_call")
                 self.assertLessEqual(set(workflow["on"]), events)
                 references = re.findall(r"(?i)\bsecrets\s*[.\[]", content)
                 self.assertEqual(len(references), 2 if path.name == "fedora45.yml" else int(path.name in privileged))
                 calls = {}
-                if path.name == "fedora45.yml":
-                    calls["scan"] = {"needs": "plan", "if": "needs.plan.outputs.scan == 'true'",
-                                     "uses": "$/.github/workflows/container-security.yml"}
-                elif path.name == "upstream-refresh.yml":
+                if path.name == "upstream-refresh.yml":
                     self.assertEqual(workflow["on"], {"push": {"branches": ["main"]}})
                     for driver in ("audio", "wifi"):
                         calls[driver] = {"needs": "pending", "if": f"needs.pending.outputs.{driver} == 'true'",
@@ -167,6 +182,12 @@ class SecurityPolicy(unittest.TestCase):
                     self.assertNotIn("uses", job)
                     self.assertEqual(job["runs-on"], "ubuntu-24.04")
                     for permission, level in job.get("permissions", {}).items():
+                        if permission == "packages":
+                            self.assertIn((path.name, name, level), {
+                                ("container-security.yml", "scan", "write"),
+                                ("fedora45.yml", "packages", "read"),
+                            })
+                            continue
                         allowed = {
                             "upstream-refresh.yml": ("pull-requests",),
                             "dependabot-merge.yml": ("contents", "pull-requests", "checks"),
