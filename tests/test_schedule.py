@@ -3,6 +3,8 @@ import datetime as dt
 import io
 import json
 from pathlib import Path
+import subprocess
+import tempfile
 import unittest
 from unittest.mock import patch
 
@@ -102,20 +104,41 @@ class ScheduledChecks(unittest.TestCase):
         self.artifact["created_at"] = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=7)).isoformat()
         self.assertFalse(self.check())
 
-    def test_only_clean_scheduled_wifi_comparisons_are_remembered(self):
+    def test_only_scheduled_comparisons_without_wifi_updates_are_remembered(self):
         path = Path(".github/workflows/upstream-wifi.yml")
         steps = yaml.load(path.read_bytes(), Loader=yaml.BaseLoader)["jobs"]["preview"]["steps"]
         lookup, = [s for s in steps if s.get("id") == "compared"]
         self.assertEqual(lookup["if"], "github.event_name == 'schedule' && github.run_attempt == '1'")
         self.assertEqual(lookup["with"]["lookup-only"], "true")
-        for field in ("outputs.week", "outputs.kernel", "packages/wifi/", "packages/audio/src/sources.lock",
+        target, = [s for s in steps if s.get("id") == "target"]
+        self.assertIn('$(date -u +%G-%V)-$kernel-$INPUTS-', target["run"])
+        for field in ("packages/wifi/", "packages/audio/src/sources.lock",
                       "scripts/ci/driver-sources.sh", "scripts/upstream/", "scripts/build/", str(path)):
-            self.assertIn(field, lookup["with"]["key"])
+            self.assertIn(field, target["env"]["INPUTS"])
         guarded = [s for s in steps if s.get("id") == "preview"
                    or s.get("with", {}).get("path", "").startswith(".cache/")]
-        self.assertEqual([s["if"] for s in guarded], ["steps.compared.outputs.cache-hit != 'true'"] * 3)
+        self.assertEqual([s["if"] for s in guarded], ["steps.previous.outputs.skip != 'true'"] * 3)
         save, = [s for s in steps if s.get("uses", "").startswith("actions/cache/save@")]
-        self.assertEqual(save["with"]["key"], "${{ steps.compared.outputs.cache-primary-key }}")
+        self.assertTrue(save["with"]["key"].startswith(lookup["with"]["restore-keys"]))
+        self.assertIn("headers_changed == 'true' && 'headers' || 'clean'", save["with"]["key"])
         self.assertEqual(save["with"]["path"], lookup["with"]["path"])
         self.assertEqual(save["if"], "steps.compared.outcome == 'success' && steps.preview.outcome == 'success' && "
-                         "steps.preview.outputs.changed != 'true' && steps.preview.outputs.headers_changed != 'true'")
+                         "steps.preview.outputs.changed != 'true'")
+
+    def test_cached_header_warning_links_the_previous_run(self):
+        path = Path(".github/workflows/upstream-wifi.yml")
+        steps = yaml.load(path.read_bytes(), Loader=yaml.BaseLoader)["jobs"]["preview"]["steps"]
+        previous, = [s for s in steps if s.get("id") == "previous"]
+        for key in ("kernel-clean-42", "kernel-headers-42", "other-headers-42", "kernel-headers-invalid", ""):
+            with self.subTest(key=key), tempfile.TemporaryDirectory() as td:
+                summary, output = Path(td) / "summary", Path(td) / "output"
+                env = dict(PREFIX="kernel-", MATCH=key, GITHUB_STEP_SUMMARY=str(summary), GITHUB_OUTPUT=str(output),
+                           GITHUB_SERVER_URL="https://github.com", GITHUB_REPOSITORY="o/r")
+                result = subprocess.run(["bash", "-e", "-c", previous["run"]], env=env,
+                                        check=True, text=True, capture_output=True)
+                self.assertEqual("::warning::" in result.stdout, key == "kernel-headers-42")
+                if key in ("kernel-clean-42", "kernel-headers-42"):
+                    self.assertEqual(output.read_text(), "skip=true\n")
+                    self.assertIn("https://github.com/o/r/actions/runs/42", summary.read_text())
+                else:
+                    self.assertFalse(output.exists())
