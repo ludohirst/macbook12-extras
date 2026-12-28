@@ -1,0 +1,65 @@
+name: Merge verified Dependabot updates
+
+on:
+  schedule:
+    - cron: '23 */3 * * *'
+  workflow_dispatch:
+    inputs:
+      verify_workflows:
+        description: Check the App's Workflows write permission without merging
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: dependabot-merge
+  cancel-in-progress: false
+
+jobs:
+  merge:
+    if: github.repository == 'ludohirst/macbook12-extras' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    environment: upstream-driver
+    permissions:
+      contents: read
+      pull-requests: read
+      checks: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check the signed commit, every changed file and the required result
+        id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/upstream/dependabot.py >> "$GITHUB_OUTPUT"
+      - name: Request a repository token with only the permissions needed
+        id: app
+        if: github.event_name == 'workflow_dispatch' || steps.plan.outputs.number != ''
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        with:
+          client-id: ${{ vars.UPSTREAM_APP_CLIENT_ID }}
+          private-key: ${{ secrets.UPSTREAM_APP_PRIVATE_KEY }}
+          permission-contents: write
+          permission-pull-requests: write
+          permission-workflows: >-
+            ${{ (inputs.verify_workflows || (github.event_name == 'schedule' &&
+            steps.plan.outputs.kind == 'github_actions')) && 'write' || '' }}
+      - name: Verify the installation and merge only on schedule
+        if: github.event_name == 'workflow_dispatch' || steps.plan.outputs.number != ''
+        shell: bash
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          NUMBER: ${{ steps.plan.outputs.number }}
+          SHA: ${{ steps.plan.outputs.sha }}
+        run: |
+          gh api installation/repositories | jq -e --arg repo "$GITHUB_REPOSITORY" \
+            '.total_count == 1 and .repositories[0].full_name == $repo' >/dev/null
+          if [[ $GITHUB_EVENT_NAME == schedule ]]; then
+            bash scripts/upstream/auto-merge.sh dependabot "$NUMBER" "$SHA" | tee -a "$GITHUB_STEP_SUMMARY"
+          else
+            bash scripts/upstream/auto-merge.sh verify | tee -a "$GITHUB_STEP_SUMMARY"
+          fi
