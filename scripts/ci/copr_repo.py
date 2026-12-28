@@ -26,7 +26,8 @@ def get(url, **kwargs):
 
     for attempt in range(3):
         response = requests.get(url, timeout=30, **kwargs)
-        if response.status_code not in (429, 500, 502, 503, 504) or attempt == 2:
+        pending = response.status_code == 404 and url.endswith("/repodata/repomd.xml")
+        if attempt == 2 or (not pending and response.status_code not in (429, 500, 502, 503, 504)):
             break
         time.sleep(5)
     response.raise_for_status()
@@ -49,12 +50,16 @@ def checksum(element):
 
 def inventory(url):
     index = ET.fromstring(download(f"{url}/repodata/repomd.xml"))
+    if index.tag.split("}")[-1] != "repomd":
+        raise ValueError(f"Invalid repository index for {url}")
     primary, = index.findall("{*}data[@type='primary']")
     digest = checksum(primary)
     path = primary.find("{*}location").get("href")
     if path != f"repodata/{digest}-primary.xml.gz":
         raise ValueError("Unexpected COPR primary metadata path")
     metadata = ET.fromstring(gzip.decompress(download(f"{url}/{path}", digest)))
+    if metadata.tag.split("}")[-1] != "metadata":
+        raise ValueError(f"Invalid primary metadata for {url}")
     result = {}
     for package in metadata.findall("{*}package"):
         version = package.find("{*}version").attrib
@@ -63,7 +68,7 @@ def inventory(url):
         if key in result:
             raise ValueError(f"Duplicate RPM in {url}: {key}")
         result[key] = checksum(package)
-    if len(result) != int(metadata.attrib["packages"]):
+    if len(result) != len(metadata) or len(result) != int(metadata.attrib["packages"]):
         raise ValueError(f"Incomplete repository metadata for {url}")
     return result
 
@@ -88,7 +93,7 @@ def verify_build(url, build_id, source, staged):
         signed.write(download(path, staged[source.name, "src", source.evr]))
         signed.flush()
         if source_files(signed.name) != source_files(source.path):
-            raise ValueError(f"Staged sources differ from tested SRPM: {source.name}")
+            raise ValueError(f"Staged sources differ from tested SRPM: {source.name}. Increase Version or Release.")
     print(f"Verified COPR build {build_id} against {source.path.name}", file=sys.stderr)
 
 

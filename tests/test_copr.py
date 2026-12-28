@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
+import datetime as dt
 import hashlib
 import io
 from pathlib import Path
@@ -173,6 +174,38 @@ class CoprTest(unittest.TestCase):
         self.assertIn("/build/123/", report.getvalue())
         self.assertFalse(paths[0].exists())
         self.build.assert_called_once()
+
+    def test_check_only_warns_near_expiry_and_never_calls_the_cli(self):
+        self.api.return_value = {"full_name": PROJECT, "storage": "pulp", "devel_mode": True,
+                                 "chroot_repos": {CHROOT: f"https://download.copr.fedorainfracloud.org/results/{PROJECT}/{CHROOT}/"}}
+        http = Mock(RequestException=OSError)
+        http.get.return_value.status_code = 200
+        http.get.return_value.json.return_value = {"name": "ludohirst"}
+        today = dt.datetime.now(dt.timezone.utc).date()
+        for days in (None, 21, 30):
+            raw = CONFIG if days is None else CONFIG + f"# expiration date: {today + dt.timedelta(days=days)}\n"
+            with self.subTest(days=days), patch.dict("sys.modules", requests=http), \
+                    patch("sys.stdin", io.StringIO(raw)), patch("sys.stdout", io.StringIO()) as output:
+                copr.main(PROJECT, CHROOT, "auth")
+                self.assertIn("credential verified", output.getvalue())
+                self.assertEqual("::warning::" in output.getvalue(), days == 21)
+        self.assertEqual(http.get.call_count, 3)
+        self.build.assert_not_called()
+
+    def test_credential_rejection_is_distinct_from_an_outage(self):
+        http = Mock(RequestException=OSError)
+        with patch.dict("sys.modules", requests=http), patch("sys.stdout", io.StringIO()):
+            for code, message in ((401, "Renew COPR_PUBLISH_CONFIG"), (403, "Renew COPR_PUBLISH_CONFIG"),
+                                  (503, "HTTP 503")):
+                http.get.return_value.status_code = code
+                with self.subTest(code=code), self.assertRaisesRegex(SystemExit, message) as exc:
+                    copr.credential(CONFIG, "ludohirst")
+                self.assertNotIn("placeholder", str(exc.exception))
+            http.get.side_effect = OSError("placeholder")
+            with self.assertRaisesRegex(SystemExit, "Cannot reach") as exc:
+                copr.credential(CONFIG, "ludohirst")
+            self.assertNotIn("placeholder", str(exc.exception))
+        self.build.assert_not_called()
 
     def test_credentials_checked_before_submission(self):
         http = Mock(RequestException=OSError)

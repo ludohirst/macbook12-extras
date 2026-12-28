@@ -4,6 +4,7 @@
 import configparser
 from contextlib import contextmanager
 from dataclasses import dataclass
+import datetime as dt
 import hashlib
 from pathlib import Path
 import re
@@ -141,10 +142,24 @@ def credential(raw, owner):
             print("::add-mask::" + value.replace("%", "%25"), flush=True)
         response = requests.get(f"{BASE}/api_3/auth-check", auth=(login, token),
                                 timeout=30, allow_redirects=False)
-        if response.status_code != 200 or response.json()["name"] != owner:
+        if response.status_code in (401, 403):
+            raise SystemExit("::error::COPR rejected the credential. Renew COPR_PUBLISH_CONFIG in copr-publish.")
+        if response.status_code != 200:
+            raise SystemExit(f"::error::COPR authentication service returned HTTP {response.status_code}.")
+        if response.json()["name"] != owner:
             raise ValueError
-    except (configparser.Error, KeyError, TypeError, ValueError, requests.RequestException):
-        raise SystemExit(f"Check COPR_PUBLISH_CONFIG and its expiration for {owner}.") from None
+    except requests.RequestException:
+        raise SystemExit("::error::Cannot reach the COPR authentication service. Retry the job.") from None
+    except (configparser.Error, KeyError, TypeError, ValueError):
+        raise SystemExit(f"::error::Check COPR_PUBLISH_CONFIG in copr-publish for {owner}.") from None
+    expiry = re.search(r"^# expiration date: (\d{4}-\d\d-\d\d)\b", raw, re.M)
+    if expiry:
+        try:
+            days = (dt.date.fromisoformat(expiry[1]) - dt.datetime.now(dt.timezone.utc).date()).days
+        except ValueError:
+            days = None
+        if days is not None and days <= 21:
+            print("::warning::COPR token renewal due. Update COPR_PUBLISH_CONFIG in copr-publish.", flush=True)
     return f"[copr-cli]\nlogin = {login}\ntoken = {token}\nusername = {owner}\ncopr_url = {BASE}\n"
 
 
@@ -213,9 +228,8 @@ def inspect(project, chroot, url):
         package = packages[source.name]
         if built(package, chroot, source.rpms()) != source.evr:
             raise ValueError(f"Unexpected COPR version for {source.name}")
-        if any(key not in public for key in source.rpms()):
-            build_id = int(package["builds"]["latest_succeeded"]["id"])
-            copr_repo.verify_build(url, build_id, source, staged)
+        build_id = int(package["builds"]["latest_succeeded"]["id"])
+        copr_repo.verify_build(url, build_id, source, staged)
     print("baseline=" + copr_repo.fingerprint(public))
     print("snapshot=" + copr_repo.fingerprint(staged))
     print("promote=" + str(public != staged).lower())
@@ -253,6 +267,9 @@ def main(project, chroot, action, *args):
     url = copr_repo.validate_project(settings, project, chroot)
     if action == "plan":
         print("upload=" + plan(project, chroot))
+    elif action == "auth":
+        credential(sys.stdin.read(), owner)
+        print("COPR credential verified. No new SRPMs to submit.")
     elif action == "submit":
         submit(project, chroot, *args)
     elif action == "inspect":
@@ -262,7 +279,7 @@ def main(project, chroot, action, *args):
     elif action == "confirm":
         confirm(url, *args)
     else:
-        raise SystemExit("Expected plan, submit, inspect, promote or confirm")
+        raise SystemExit("Expected plan, auth, submit, inspect, promote or confirm")
 
 
 if __name__ == "__main__":

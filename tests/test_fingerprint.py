@@ -9,6 +9,7 @@ from unittest.mock import patch
 import yaml
 
 from scripts.ci.packages import discover
+from scripts.ci.publication import check_releases
 from scripts.ci.fingerprint import WORKFLOW, build_plan, fingerprint, inputs, plan, quick_only
 
 
@@ -44,6 +45,46 @@ class InputTest(unittest.TestCase):
 
     def digest(self, index=0):
         return fingerprint(self.package_inputs(index))
+
+    def commit(self):
+        subprocess.run(["git", "add", "."], cwd=self.root, check=True)
+        subprocess.run(["git", "-c", "user.name=Test", "-c", "user.email=test@example.org",
+                        "commit", "--no-gpg-sign", "-qm", "fixture"], cwd=self.root, check=True)
+        return subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=self.root, text=True).strip()
+
+    def test_releases_track_only_changed_package_inputs(self):
+        spec = self.root / "packages/audio/audio-kmod.spec"
+        spec.write_text("Version: 1.0\nRelease: 9%{?dist}\n")
+        base = self.commit()
+        (self.root / "tests/audio/build-target.sh").write_text("updated test")
+        self.commit()
+        check_releases(self.root, base)
+        (self.root / "packages/audio/src/sources.lock").write_text("new pin")
+        self.commit()
+        with self.assertRaisesRegex(ValueError, "audio-kmod.spec"):
+            check_releases(self.root, base)
+        spec.write_text("Version: 1.0\nRelease: 8%{?dist}\n")
+        self.commit()
+        with self.assertRaisesRegex(ValueError, "Increase Version or Release"):
+            check_releases(self.root, base)
+        for version, release in (("1.0", 10), ("1.1", 1)):
+            spec.write_text(f"Version: {version}\nRelease: {release}%{{?dist}}\n")
+            self.commit()
+            check_releases(self.root, base)
+
+    def test_shared_source_requires_each_consumer_to_bump(self):
+        packages = discover(self.root)
+        shared = self.root / "scripts/build/shared.sh"
+        shared.parent.mkdir(parents=True)
+        shared.touch()
+        for p in packages:
+            spec = self.root / "packages" / p["id"] / p["spec"]
+            spec.write_text("Version: 1\nRelease: 1%{?dist}\nSource2: shared.sh\n")
+        base = self.commit()
+        shared.write_text("changed")
+        self.commit()
+        with self.assertRaisesRegex(ValueError, "audio-kmod.spec.*wifi-kmod.spec"):
+            check_releases(self.root, base)
 
     def test_ignore_other_packages_and_their_tests(self):
         (self.root / "packages/wifi/src/sources.lock").write_text("new pin")
