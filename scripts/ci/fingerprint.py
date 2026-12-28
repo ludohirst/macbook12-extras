@@ -3,6 +3,7 @@
 
 import argparse
 import datetime as dt
+from functools import cache
 import hashlib
 import json
 import os
@@ -16,6 +17,10 @@ from scripts.ci.packages import discover, packit_config
 
 WORKFLOW = ".github/workflows/fedora45.yml"
 TRUSTED_EVENTS = {"push", "workflow_dispatch", "schedule"}
+VERIFICATION_JOBS = {"Audit workflow security", "Check sources and plan builds",
+                     "Install drivers and tweaks together"}
+PUBLISH_JOB = "Publish verified packages to COPR testing"
+STAGE_STEP = "Validate the COPR target and stage the tested SRPMs"
 MAX_AGE = dt.timedelta(days=7)
 ARCHIVE_DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
 SHARED = (
@@ -88,7 +93,48 @@ def api(path):
     return json.loads(subprocess.check_output(["gh", "api", path], timeout=20))
 
 
-def previous_build(name, env, now):
+def fresh(artifact, now):
+    created = dt.datetime.fromisoformat(artifact["created_at"])
+    return (artifact["expired"] is False and dt.timedelta() <= now - created < MAX_AGE
+            and dt.datetime.fromisoformat(artifact["expires_at"]) > now)
+
+
+def only_publish_failed(run, response, package):
+    """Allow a verified first attempt followed only by retries of the COPR job."""
+    jobs = response["jobs"]
+    if response["total_count"] != len(jobs) or not 1 <= run["run_attempt"] <= len(jobs):
+        return False
+    checks = {}
+    publish_attempts = []
+    for job in jobs:
+        if (job["run_id"] != run["id"] or job["head_sha"] != run["head_sha"]
+                or job["status"] != "completed"):
+            return False
+        name = job["name"]
+        if not isinstance(name, str):
+            return False
+        if name == PUBLISH_JOB:
+            staged = [step["conclusion"] for step in job["steps"] if step["name"] == STAGE_STEP]
+            if job["conclusion"] != "failure" or staged != ["success"]:
+                return False
+            publish_attempts.append(job["run_attempt"])
+        elif job["run_attempt"] != 1 or name in checks or job["conclusion"] not in ("success", "skipped"):
+            return False
+        else:
+            checks[name] = job["conclusion"]
+    if sorted(publish_attempts) != list(range(1, run["run_attempt"] + 1)):
+        return False
+    if not all(checks.get(name) == "success" for name in VERIFICATION_JOBS):
+        return False
+    # A skipped matrix can point back to earlier builds but cannot supply an artifact.
+    matrix = {name: result for name, result in checks.items() if name.startswith("Verify ")}
+    if matrix == {"Verify ${{ matrix.id }}": "skipped"}:
+        return package is None
+    return (bool(matrix) and all(result == "success" for result in matrix.values())
+            and (package is None or f"Verify {package}" in matrix))
+
+
+def previous_build(package, name, env, now, get):
     if env.get("FORCE_BUILD") == "true" or env["GITHUB_RUN_ATTEMPT"] != "1":
         return None, "forced build or rerun"
     # A PR can consume an exact match from main, never supply a trusted artifact.
@@ -102,15 +148,13 @@ def previous_build(name, env, now):
     repo = env["GITHUB_REPOSITORY"]
     repo_id = int(env["GITHUB_REPOSITORY_ID"])
     base = f"repos/{repo}/actions"
-    artifacts = api(f"{base}/artifacts?name={name}&per_page=20")["artifacts"]
+    artifacts = get(f"{base}/artifacts?name={name}&per_page=20")["artifacts"]
     matches = {}
     for artifact in artifacts:
         run = artifact["workflow_run"]
-        created = dt.datetime.fromisoformat(artifact["created_at"])
-        if (artifact["name"] == name and artifact["expired"] is False
+        if (artifact["name"] == name and fresh(artifact, now)
                 and ARCHIVE_DIGEST.fullmatch(artifact.get("digest") or "")
-                and artifact["size_in_bytes"] > 0 and dt.timedelta() <= now - created < MAX_AGE
-                and dt.datetime.fromisoformat(artifact["expires_at"]) > now
+                and artifact["size_in_bytes"] > 0
                 and run["repository_id"] == run["head_repository_id"] == repo_id
                 and run["head_branch"] == "main"):
             matches[run["id"]] = {
@@ -120,23 +164,31 @@ def previous_build(name, env, now):
     if not matches:
         return None, "no matching unexpired RPM artifact from the last seven days"
 
-    # A newer failure must force a rebuild even if an older run passed.
-    runs = api(f"{base}/workflows/fedora45.yml/runs?branch=main&per_page=50")["workflow_runs"]
+    runs = get(f"{base}/workflows/fedora45.yml/runs?branch=main&per_page=50")["workflow_runs"]
     for run in runs:
         if (run["id"] >= int(env["GITHUB_RUN_ID"]) or run["path"] != WORKFLOW
                 or run["event"] not in TRUSTED_EVENTS
                 or run["head_branch"] != "main" or run["head_repository"]["id"] != repo_id):
             continue
-        if run["status"] != "completed" or run["conclusion"] != "success":
+        match = matches.get(run["id"])
+        if run["status"] != "completed":
             return None, "newer build did not complete successfully"
-        if run["id"] in matches and matches[run["id"]]["commit"] == run["head_sha"]:
-            return matches[run["id"]], "same inputs and verified RPMs"
-    return None, "no trusted successful workflow matched the artifact"
+        if run["conclusion"] == "failure" and run["event"] in ("push", "schedule"):
+            jobs = get(f'{base}/runs/{run["id"]}/jobs?filter=all&per_page=100')
+            if not only_publish_failed(run, jobs, package if match else None):
+                return None, "newer build verification did not succeed"
+        elif run["conclusion"] != "success":
+            return None, "newer build did not complete successfully"
+        if match and match["commit"] == run["head_sha"]:
+            if run["conclusion"] == "failure":
+                return match, "verification passed before COPR publication failed"
+            return match, "same inputs and verified RPMs"
+    return None, "no trusted verified build matched the artifact"
 
 
-def plan(name, env):
+def plan(package, name, env, get=None):
     try:
-        return previous_build(name, env, dt.datetime.now(dt.timezone.utc))
+        return previous_build(package, name, env, dt.datetime.now(dt.timezone.utc), get or api)
     except (OSError, ValueError, TypeError, KeyError, subprocess.SubprocessError) as error:
         return None, f"build history unavailable ({type(error).__name__})"
 
@@ -159,15 +211,16 @@ def quick_only(root, env):
 
 def build_plan(root, env):
     matrix, selected = [], {}
+    get = cache(api)
     for package in discover(root):
         key = package["id"]
         name = artifact_name(inputs(root, package))
-        previous, reason = plan(name, env)
+        previous, reason = plan(key, name, env, get)
         selected[key] = {"name": name, "run": int(env["GITHUB_RUN_ID"])}
         if previous:
             selected[key].update(previous)
             url = f'{env["GITHUB_SERVER_URL"]}/{env["GITHUB_REPOSITORY"]}/actions/runs/{previous["run"]}'
-            print(f'- {key} reuses [verified RPMs from run {previous["run"]}]({url}).')
+            print(f'- {key} reuses [verified RPMs from run {previous["run"]}]({url}) ({reason}).')
         else:
             matrix.append({"id": key, "type": package["type"], "artifact": name})
             print(f"- {key} requires a full build because of {reason}.")

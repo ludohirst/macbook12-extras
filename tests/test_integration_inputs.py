@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
+import datetime as dt
 import hashlib
 import io
 import json
@@ -37,9 +38,14 @@ class IntegrationInputsTest(unittest.TestCase):
             path.write_bytes(content)
         self.source_digest = hashlib.sha256(self.payload[self.srpm]).hexdigest()
         (self.package / "tested-srpm.sha256").write_text(f"{self.source_digest}  /ci-output/{self.srpm}\n")
-        self.item = {"id": 123, "name": artifact_name(self.data), "expired": False, "workflow_run": {
-            "id": 41, "head_branch": "main", "head_sha": self.build["GITHUB_SHA"],
-            "repository_id": 5, "head_repository_id": 5}}
+        now = dt.datetime.now(dt.timezone.utc)
+        self.item = {
+            "id": 123, "name": artifact_name(self.data), "expired": False,
+            "created_at": (now - dt.timedelta(days=1)).isoformat(),
+            "expires_at": (now + dt.timedelta(days=13)).isoformat(),
+            "workflow_run": {"id": 41, "head_branch": "main", "head_sha": self.build["GITHUB_SHA"],
+                             "repository_id": 5, "head_repository_id": 5},
+        }
 
     def collect(self, *, fresh=False, metadata=None, plan=None, payload=None, tamper=False, publish=False):
         record(self.package, self.env if fresh else self.build)
@@ -124,6 +130,13 @@ class IntegrationInputsTest(unittest.TestCase):
         self.collect().assert_called_once_with("repos/owner/repo/actions/artifacts/123")
         self.assertIn(self.build["GITHUB_SHA"], (self.root / "summary").read_text())
         self.assertEqual((self.root / "rpms/fix" / self.rpm).read_bytes(), self.payload[self.rpm])
+
+    def test_retry_rechecks_age_even_when_github_still_retains_the_artifact(self):
+        stale = dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=7)
+        for current in (True, False):
+            with self.subTest(current=current), self.assertRaisesRegex(ValueError, "Rerun all jobs"):
+                self.collect(fresh=current, metadata={"created_at": stale.isoformat()}, publish=True)
+        self.assertFalse((self.root / "dist/publish").exists())
 
     def test_expired_replaced_or_untrusted_artifacts_are_rejected(self):
         for change in ({"expired": True}, {"id": 456}, {"name": "other"}, {"digest": "sha256:" + "c"*64},

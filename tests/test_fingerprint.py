@@ -157,7 +157,7 @@ jobs:
             _, previous = build_plan(self.root, env | {"GITHUB_RUN_ID": "100"})
         names = {entry["name"] for entry in previous.values()}
 
-        def lookup(name, env):
+        def lookup(package, name, env, get):
             return ({"run": 100}, "") if name in names else (None, "new inputs")
 
         with patch("scripts.ci.fingerprint.plan", side_effect=lookup):
@@ -205,16 +205,66 @@ class BuildDecisionTest(unittest.TestCase):
                              expires_at=(now + dt.timedelta(days=6)).isoformat(),
                              workflow_run=dict(id=40, repository_id=11, head_repository_id=11,
                                                head_sha="old", head_branch="main"))
-        self.run = dict(id=40, head_sha="old", path=WORKFLOW, head_branch="main",
+        self.run = dict(id=40, run_attempt=1, head_sha="old", path=WORKFLOW, head_branch="main",
                         head_repository={"id": 11}, status="completed", conclusion="success", event="push")
         self.choice = {"run": 40, "id": 1001, "commit": "old", "digest": self.artifact["digest"]}
 
-    def previous(self, artifact=None, run=None, newer=None):
+    def previous(self, artifact=None, run=None, newer=None, jobs=None):
         runs = [newer] if newer else []
         runs.append(self.run | (run or {}))
-        replies = [{"artifacts": [self.artifact | (artifact or {})]}, {"workflow_runs": runs}]
+        replies = [{"artifacts": [self.artifact | (artifact or {})]}, {"workflow_runs": runs}, jobs or {}]
         with patch("scripts.ci.fingerprint.api", side_effect=replies):
-            return plan("expected", self.env)[0]
+            return plan("audio", "expected", self.env)[0]
+
+    def publish_failure(self, run_id=40, built=True):
+        workflow = yaml.load(Path(WORKFLOW).read_text(), Loader=yaml.BaseLoader)["jobs"]
+        job = dict(run_id=run_id, run_attempt=1, head_sha="old", status="completed", conclusion="success")
+        jobs = [job | {"name": workflow[key]["name"]} for key in ("security", "plan", "integration")]
+        matrix = workflow["packages"]["name"]
+        if built:
+            jobs.append(job | {"name": matrix.replace("${{ matrix.id }}", "audio")})
+        else:
+            jobs.append(job | {"name": matrix, "conclusion": "skipped"})
+        stage, = [s for s in workflow["publish"]["steps"] if "integration_inputs --publish" in s.get("run", "")]
+        jobs.append(job | {"name": workflow["publish"]["name"], "conclusion": "failure",
+                           "steps": [{"name": stage["name"], "conclusion": "success"}]})
+        return {"total_count": len(jobs), "jobs": jobs}
+
+    def test_reuse_after_only_copr_failed(self):
+        failed = {"conclusion": "failure"}
+        response = self.publish_failure()
+        self.assertEqual(self.previous(run=failed, jobs=response), self.choice)
+        response["jobs"].append(response["jobs"][-1] | {"run_attempt": 2})
+        response["total_count"] += 1
+        self.assertEqual(self.previous(run=failed | {"run_attempt": 2}, jobs=response), self.choice)
+        self.assertIsNone(self.previous(run=failed | {"run_attempt": 3}, jobs=response))
+
+    def test_publish_failure_without_new_builds_does_not_hide_older_verified_rpms(self):
+        failed = self.run | {"id": 41, "event": "schedule", "conclusion": "failure"}
+        response = self.publish_failure(41, built=False)
+        self.assertEqual(self.previous(newer=failed, jobs=response), self.choice)
+        response["jobs"][2]["conclusion"] = "failure"
+        self.assertIsNone(self.previous(newer=failed, jobs=response))
+
+    def test_ambiguous_or_failed_verification_still_forces_a_build(self):
+        failed = {"conclusion": "failure"}
+        response = self.publish_failure()
+        jobs = response["jobs"]
+        self.assertIsNone(self.previous(run=failed, jobs=response | {"total_count": 101}))
+        self.assertIsNone(self.previous(run=failed, jobs=self.publish_failure(built=False)))
+        for index, change in (
+            (0, {"conclusion": "failure"}), (1, {"status": "in_progress"}), (2, {"conclusion": "cancelled"}),
+            (2, {"name": "unknown"}), (2, {"name": None}), (2, {"head_sha": "wrong"}), (2, {"run_id": 99}),
+            (3, {"name": "Verify wifi"}), (3, {"run_attempt": 2}), (3, {"conclusion": "failure"}),
+            (4, {"name": "Something else"}), (4, {"steps": []}), (4, {"conclusion": "success"}),
+            (4, {"steps": [jobs[4]["steps"][0] | {"conclusion": "failure"}]}),
+        ):
+            with self.subTest(index=index, change=change):
+                changed = jobs.copy()
+                changed[index] = jobs[index] | change
+                self.assertIsNone(self.previous(run=failed, jobs=response | {"jobs": changed}))
+        for event in ("workflow_dispatch", "pull_request"):
+            self.assertIsNone(self.previous(run=failed | {"event": event}, jobs=response))
 
     def test_reuse_verified_main_without_extending_age(self):
         skipped = self.run | {"id": 41, "head_sha": "docs-only"}
@@ -226,7 +276,7 @@ class BuildDecisionTest(unittest.TestCase):
         with patch("scripts.ci.fingerprint.api") as api:
             for override in ({"GITHUB_EVENT_NAME": "pull_request"}, {"GITHUB_REF": "refs/heads/test"},
                              {"FORCE_BUILD": "true"}, {"GITHUB_RUN_ATTEMPT": "2"}):
-                self.assertIsNone(plan("expected", self.env | override)[0])
+                self.assertIsNone(plan("audio", "expected", self.env | override)[0])
             api.assert_not_called()
 
     def test_schedule_can_supply_and_consume_only_on_main(self):
@@ -261,4 +311,4 @@ class BuildDecisionTest(unittest.TestCase):
         with patch("scripts.ci.fingerprint.api", side_effect=[
                 {"artifacts": []}, {}, {"artifacts": [None]}, subprocess.TimeoutExpired("gh", 20)]):
             for _ in range(4):
-                self.assertIsNone(plan("expected", self.env)[0])
+                self.assertIsNone(plan("audio", "expected", self.env)[0])

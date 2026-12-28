@@ -2,6 +2,7 @@
 """Verify RPM artifacts for integration and stage the same SRPMs for publication."""
 
 import argparse
+import datetime as dt
 import hashlib
 import io
 import json
@@ -13,7 +14,7 @@ from tempfile import TemporaryDirectory
 from zipfile import ZipFile
 
 from scripts.ci.artifacts import artifact_files, manifest
-from scripts.ci.fingerprint import ARCHIVE_DIGEST, api, artifact_name, inputs
+from scripts.ci.fingerprint import ARCHIVE_DIGEST, api, artifact_name, fresh, inputs
 from scripts.ci.packages import discover, publication
 
 MAX_ARCHIVE_BYTES = 128 * 1024 * 1024
@@ -29,7 +30,7 @@ def resolve(base, choice, env):
         item = api(f'{base}/artifacts/{int(choice["id"])}')
     run = item["workflow_run"]
     repo_id = int(env["GITHUB_REPOSITORY_ID"])
-    if (item["expired"] or item["name"] != choice["name"] or run["id"] != source
+    if (not fresh(item, dt.datetime.now(dt.timezone.utc)) or item["name"] != choice["name"] or run["id"] != source
             or run["repository_id"] != repo_id or not ARCHIVE_DIGEST.fullmatch(item["digest"])):
         raise ValueError("Invalid or expired RPM artifact. Rerun all jobs.")
     if current:
