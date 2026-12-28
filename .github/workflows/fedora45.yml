@@ -47,7 +47,7 @@ jobs:
     name: Check sources and plan builds
     if: github.repository == 'ludohirst/macbook12-extras'
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 35
     permissions:
       contents: read
       actions: read
@@ -385,6 +385,7 @@ jobs:
         run: |
           mkdir -p dist/targets
           tr ' ' '\n' <<< "$TARGETS" > dist/targets/kernels.txt
+          python3 -m scripts.ci.builders verify
           python3 -m scripts.ci.integration_inputs --publish
       - name: Prepare the COPR client
         run: |

@@ -3,6 +3,7 @@ name: Container security
 on:
   schedule:
     - cron: '17 6 * * 0'
+    - cron: '17 6 * * 3'
   workflow_dispatch:
   push:
     branches: [main]
@@ -46,8 +47,13 @@ jobs:
         id: grype
         env:
           BASE_SHA: ${{ github.event.before }}
+          BUILDERS_ONLY: ${{ github.event.schedule == '17 6 * * 3' }}
         run: |
-          images=$(python3 -m scripts.ci.fingerprint --images)
+          if [[ $BUILDERS_ONLY == true ]]; then
+            images="mock packit"
+          else
+            images=$(python3 -m scripts.ci.fingerprint --images)
+          fi
           if [[ $images != none ]]; then scripts/ci/scan-images.sh "$images"; fi
       - name: Push the scanned Packit and Mock images to GHCR
         if: steps.grype.outputs.builders == 'true'

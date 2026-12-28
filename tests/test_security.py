@@ -32,13 +32,15 @@ class SecurityPolicy(unittest.TestCase):
         fedora = yaml.load((workflows / "fedora45.yml").read_text(), Loader=yaml.BaseLoader)
         scan = yaml.load((workflows / "container-security.yml").read_text(), Loader=yaml.BaseLoader)
         self.assertEqual(scan["on"]["push"]["branches"], ["main"])
-        self.assertEqual(scan["on"]["schedule"], [{"cron": "17 6 * * 0"}])
+        self.assertEqual(scan["on"]["schedule"], [{"cron": "17 6 * * 0"}, {"cron": "17 6 * * 3"}])
         job = scan["jobs"]["scan"]
         self.assertEqual(job["if"], "github.repository == 'ludohirst/macbook12-extras' && github.ref == 'refs/heads/main'")
         self.assertEqual(job["permissions"], {"actions": "read", "contents": "read", "packages": "write"})
         check, push, record = job["steps"][-3:]
         self.assertEqual(job["steps"][0]["with"]["fetch-depth"], "0")
         self.assertEqual(check["env"]["BASE_SHA"], "${{ github.event.before }}")
+        self.assertEqual(check["env"]["BUILDERS_ONLY"], "${{ github.event.schedule == '17 6 * * 3' }}")
+        self.assertIn('images="mock packit"', check["run"])
         self.assertIn("python3 -m scripts.ci.fingerprint --images", check["run"])
         self.assertIn('scripts/ci/scan-images.sh "$images"', check["run"])
         self.assertNotIn("continue-on-error", check)
@@ -72,6 +74,9 @@ class SecurityPolicy(unittest.TestCase):
         self.assertEqual(publish["environment"], "copr-publish")
         self.assertFalse({"PROJECT", "CHROOT"} & publish.get("env", {}).keys())
         stage, = [s for s in publish["steps"] if "integration_inputs --publish" in s.get("run", "")]
+        self.assertEqual(stage["env"]["RPM_BUILDERS"], "${{ needs.plan.outputs.builders }}")
+        self.assertLess(stage["run"].index("builders verify"), stage["run"].index("integration_inputs --publish"))
+        self.assertNotIn("continue-on-error", stage)
         self.assertEqual(stage["env"]["EXPECTED_SRPMS"], "${{ needs.integration.outputs.srpms }}")
         self.assertEqual(set(publish["needs"]), {"plan", "integration"})
         self.assertEqual(publish["if"], (
