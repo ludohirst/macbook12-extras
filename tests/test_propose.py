@@ -57,6 +57,15 @@ elif [[ $* == "api repos/$GITHUB_REPOSITORY/rules/branches/main" ]]; then
   "strict_required_status_checks_policy":${STRICT:-true},
   "required_status_checks":[{"context":"${CHECK:-PR checks}","integration_id":${APP:-15368}}]}}]
 EOF
+elif [[ $* == "api repos/$GITHUB_REPOSITORY/pulls/2" ]]; then
+    cat <<EOF
+{"state":"open","draft":false,"user":{"login":"dependabot[bot]"},"commits":1,"auto_merge":null,
+ "mergeable_state":"${READY:-clean}","base":{"ref":"main","sha":"$GITHUB_SHA","repo":{"full_name":"$GITHUB_REPOSITORY"}},
+ "head":{"ref":"dependabot/docker/fedora-45","sha":"$HEAD_SHA","repo":{"full_name":"$GITHUB_REPOSITORY"}}}
+EOF
+elif [[ $* == "api --method PUT repos/$GITHUB_REPOSITORY/pulls/2/merge -f sha=${HEAD_SHA:-} -f merge_method=squash" ]]; then
+    echo "$HEAD_SHA" >> "$HOME/requests"
+    echo '{"merged":true}'
 elif [[ $* == "api repos/$GITHUB_REPOSITORY/pulls/1" ]]; then
     sha=$(git --git-dir=../origin.git rev-parse "$branch")
     cat <<EOF
@@ -121,6 +130,17 @@ fi
         del self.env["OWNER"]
         self.env["STATE"] = "closed"
         self.assertEqual(self.propose("wifi", "2", reject=True), original)
+
+    def test_only_merge_the_checked_dependabot_revision(self):
+        sha = "f" * 40
+        self.env.update(DRIVER="dependabot", GITHUB_REF="refs/heads/main", HEAD_SHA=sha)
+        for change in (dict(DISABLED="true"), dict(STRICT="false"), dict(HEAD_SHA="e" * 40),
+                       dict(READY="blocked"), dict(GITHUB_EVENT_NAME="workflow_dispatch"), {}):
+            with self.subTest(change=change):
+                result = subprocess.run(["bash", "scripts/upstream/auto-merge.sh", "dependabot", "2", sha],
+                                        cwd=self.root, env=self.env | change, capture_output=True, text=True)
+                self.assertEqual(result.returncode == 0, "GITHUB_EVENT_NAME" not in change, result.stderr)
+                self.assertEqual((self.home / "requests").exists(), not change)
 
     def test_no_auto_merge_without_enforced_rules(self):
         for i, change in enumerate((dict(DISABLED="true"), dict(ALLOW="false"), dict(STRICT="false"), dict(APP="42"),
