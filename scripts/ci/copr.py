@@ -1,26 +1,42 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""Compare verified SRPMs with COPR and submit only new versions."""
+"""Submit tested SRPMs and release a verified COPR staging repository."""
 
 import configparser
+from contextlib import contextmanager
+from dataclasses import dataclass
 import hashlib
 from pathlib import Path
 import re
 import subprocess
 import sys
 from tempfile import NamedTemporaryFile
+import time
 
 import rpm
 
+from scripts.ci import copr_repo
+
 BASE = "https://copr.fedorainfracloud.org"
 SOURCES = Path("/sources")
+TERMINAL = {"succeeded", "failed", "canceled", "skipped", "forked"}
+
+
+@dataclass(frozen=True)
+class Source:
+    name: str
+    path: Path
+    evr: tuple
+    arch: str
+    binaries: tuple
+
+    def rpms(self):
+        yield self.name, "src", self.evr
+        for name in self.binaries:
+            yield name, self.arch, self.evr
 
 
 def api(path, **params):
-    import requests
-
-    response = requests.get(f"{BASE}/api_3/{path}", params=params, timeout=30)
-    response.raise_for_status()
-    return response.json()
+    return copr_repo.get(f"{BASE}/api_3/{path}", params=params).json()
 
 
 def candidate(package, filename, digest):
@@ -54,17 +70,17 @@ def candidates(chroot):
                 or not all(re.fullmatch(r"[a-z0-9][a-z0-9_-]*", s) for s in (key, package, *binaries))):
             raise ValueError("Invalid or duplicate publication entry")
         path, evr = candidate(package, filename, digest)
-        result[key] = (package, path, evr)
+        result[key] = Source(package, path, evr, arch, tuple(binaries))
         packages.add(package)
     if not result:
         raise ValueError("Empty publication plan")
     return result
 
 
-def published(package, chroot):
+def built(package, chroot, expected=None):
     builds = package["builds"]
     latest = builds["latest"]
-    if latest and latest["state"] not in {"succeeded", "failed", "canceled", "skipped"}:
+    if latest and latest["state"] not in TERMINAL:
         raise ValueError(f'COPR build {latest["id"]} is still active or has an unknown state')
     success = builds["latest_succeeded"]
     if not success:
@@ -74,26 +90,38 @@ def published(package, chroot):
     if success["state"] != "succeeded" or chroot not in success["chroots"]:
         raise ValueError("Unexpected COPR build state or target")
     packages = api(f'build/built-packages/{int(success["id"])}')[chroot]["packages"]
+    if expected is not None:
+        actual = {(p["name"], p["arch"], (str(p["epoch"] or 0), p["version"], p["release"])) for p in packages}
+        if actual != set(expected):
+            raise ValueError(f'Unexpected RPMs in COPR build {success["id"]}')
     src, = [p for p in packages if p["arch"] == "src" and p["name"] == package["name"]]
     return str(src["epoch"] or 0), src["version"], src["release"]
 
 
-def plan(project, chroot):
-    verified = candidates(chroot)
+def packages_in(project):
     owner, name = project.split("/")
     result = api("package/list", ownername=owner, projectname=name,
                  with_latest_build="true", with_latest_succeeded_build="true")
     packages = {p["name"]: p for p in result["items"]}
+    if len(packages) != len(result["items"]):
+        raise ValueError("Duplicate COPR packages")
+    return packages
+
+
+def plan(project, chroot):
+    verified = candidates(chroot)
+    packages = packages_in(project)
     upload = []
-    for key, (package, _, evr) in verified.items():
-        old = published(packages[package], chroot) if package in packages else None
+    for key, source in verified.items():
+        package, evr = source.name, source.evr
+        old = built(packages[package], chroot) if package in packages else None
         comparison = rpm.labelCompare(evr, old) if old else 1
         if comparison < 0:
             raise ValueError(f"Refusing downgrade of {package} from {old} to {evr}")
         if comparison > 0:
             upload.append(key)
         decision = "submit" if comparison else "already built"
-        print(f"{package}: tested {evr}, published {old}, {decision}", file=sys.stderr)
+        print(f"{package}: tested {evr}, last built {old}, {decision}", file=sys.stderr)
     return ",".join(upload)
 
 
@@ -120,19 +148,25 @@ def credential(raw, owner):
     return f"[copr-cli]\nlogin = {login}\ntoken = {token}\nusername = {owner}\ncopr_url = {BASE}\n"
 
 
+@contextmanager
+def client(project):
+    with NamedTemporaryFile(mode="w") as config:
+        config.write(credential(sys.stdin.read(), project.split("/")[0]))
+        config.flush()
+        yield ["copr-cli", "--config", config.name]
+
+
 def submit(project, chroot, selected):
     verified = candidates(chroot)
     keys = selected.split(",")
     if not set(keys) <= verified.keys() or len(set(keys)) != len(keys):
         raise ValueError("Invalid COPR upload selection")
-    with NamedTemporaryFile(mode="w") as config:
-        config.write(credential(sys.stdin.read(), project.split("/")[0]))
-        config.flush()
+    with client(project) as command:
         failed = []
         for key in keys:
             print(f"Submitting {key} to {project}", flush=True)
             result = subprocess.run(
-                ["copr-cli", "--config", config.name, "build", "--chroot", chroot, project, verified[key][1]],
+                [*command, "build", "--chroot", chroot, project, verified[key].path],
                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=900,
             )
             match = re.search(r"Created builds: (\d+)", result.stdout)
@@ -144,11 +178,92 @@ def submit(project, chroot, selected):
             raise SystemExit(f"COPR submission or build failed for {failed}. Check {BASE}/coprs/{project}/builds/")
 
 
-if __name__ == "__main__":
-    project, chroot, action, *args = sys.argv[1:]
+def idle(project):
+    # A pending submission may not have a package yet.
+    owner, name = project.split("/")
+    offset = 0
+    while True:
+        page = api("build/list", ownername=owner, projectname=name, limit=100, offset=offset)
+        for build in page["items"]:
+            if build["state"] not in TERMINAL:
+                raise ValueError(f'COPR build {build["id"]} is active or unknown')
+        if len(page["items"]) < page["meta"]["limit"]:
+            return
+        offset += len(page["items"])
+
+
+def inspect(project, chroot, url):
+    sources = candidates(chroot).values()
+    idle(project)
+    packages = packages_in(project)
+    if set(packages) != {s.name for s in sources}:
+        raise ValueError("COPR must contain exactly the planned packages")
+    public = copr_repo.inventory(url)
+    for attempt in range(10):
+        staged = copr_repo.inventory(f"{url}-devel")
+        try:
+            copr_repo.check_inventory(sources, public, staged)
+            break
+        except copr_repo.IncompleteRepository:
+            if attempt == 9:
+                raise
+            print("Waiting for staged COPR metadata", file=sys.stderr)
+            time.sleep(15)
+    for source in sources:
+        package = packages[source.name]
+        if built(package, chroot, source.rpms()) != source.evr:
+            raise ValueError(f"Unexpected COPR version for {source.name}")
+        if any(key not in public for key in source.rpms()):
+            build_id = int(package["builds"]["latest_succeeded"]["id"])
+            copr_repo.verify_build(url, build_id, source, staged)
+    print("baseline=" + copr_repo.fingerprint(public))
+    print("snapshot=" + copr_repo.fingerprint(staged))
+    print("promote=" + str(public != staged).lower())
+    print("upgrade=" + str(bool(public) and public != staged).lower())
+
+
+def promote(project, url, baseline, snapshot):
+    if (baseline == snapshot or copr_repo.fingerprint(copr_repo.inventory(url)) != baseline
+            or copr_repo.fingerprint(copr_repo.inventory(f"{url}-devel")) != snapshot):
+        raise ValueError("COPR changed during validation or there is nothing to publish")
+    idle(project)
+    with client(project) as command:
+        result = subprocess.run([*command, "regenerate-repos", project], timeout=90,
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        if result.returncode:
+            raise SystemExit(f"Failed to regenerate {project}. Check COPR project permissions.")
+    print(f"Requested publication of {snapshot} in {project}")
+
+
+def confirm(url, snapshot):
+    for attempt in range(10):
+        if copr_repo.fingerprint(copr_repo.inventory(url)) == snapshot:
+            if copr_repo.fingerprint(copr_repo.inventory(f"{url}-devel")) != snapshot:
+                raise ValueError("Staging changed during publication")
+            print(f"Public RPM checksums match {snapshot}")
+            return
+        if attempt < 9:
+            time.sleep(15)
+    raise SystemExit("Public COPR repository did not converge on the verified RPMs")
+
+
+def main(project, chroot, action, *args):
+    owner, name = project.split("/")
+    settings = api("project/", ownername=owner, projectname=name)
+    url = copr_repo.validate_project(settings, project, chroot)
     if action == "plan":
         print("upload=" + plan(project, chroot))
     elif action == "submit":
         submit(project, chroot, *args)
+    elif action == "inspect":
+        inspect(project, chroot, url)
+    elif action == "promote":
+        promote(project, url, *args)
+    elif action == "confirm":
+        confirm(url, *args)
     else:
-        raise SystemExit("Expected plan or submit")
+        raise SystemExit("Expected plan, submit, inspect, promote or confirm")
+
+
+if __name__ == "__main__":
+    main(*sys.argv[1:])

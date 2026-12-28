@@ -371,13 +371,37 @@ jobs:
           COPR_CONFIG: ${{ secrets.COPR_PUBLISH_CONFIG }}
         run: |
           printf '%s\n' "$COPR_CONFIG" | scripts/ci/run-copr.sh submit "$UPLOAD"
+      - name: Check the complete staged repository against the tested SRPMs
+        id: staged
+        run: scripts/ci/run-copr.sh inspect >> "$GITHUB_OUTPUT"
+      - name: Install the signed candidate in a clean container
+        if: steps.staged.outputs.promote == 'true'
+        run: scripts/ci/run-copr.sh verify candidate
+      - name: Upgrade from the public testing repository
+        if: steps.staged.outputs.upgrade == 'true'
+        run: scripts/ci/run-copr.sh verify upgrade
+      - name: Check the tested revision is still current
+        if: steps.staged.outputs.promote == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: test "$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" = "$GITHUB_SHA"
+      - name: Publish the verified candidate to COPR testing
+        if: steps.staged.outputs.promote == 'true'
+        shell: bash
+        env:
+          BASELINE: ${{ steps.staged.outputs.baseline }}
+          SNAPSHOT: ${{ steps.staged.outputs.snapshot }}
+          COPR_CONFIG: ${{ secrets.COPR_PUBLISH_CONFIG }}
+        run: |
+          printf '%s\n' "$COPR_CONFIG" | scripts/ci/run-copr.sh promote "$BASELINE" "$SNAPSHOT"
       - name: Install signed packages from the testing repository
         id: signed
+        env:
+          SNAPSHOT: ${{ steps.staged.outputs.snapshot }}
         run: |
+          scripts/ci/run-copr.sh confirm "$SNAPSHOT"
           before=$(python3 -m scripts.ci.schedule)
-          docker run --rm -v "$PWD/dist/publish:/sources:ro" \
-            -v "$PWD/scripts/ci/verify-copr.sh:/verify.sh:ro" \
-            macbook12-fedora45 /verify.sh "$PROJECT" "$CHROOT" /sources
+          scripts/ci/run-copr.sh verify public
           echo "Verified signed installation from [$PROJECT](https://copr.fedorainfracloud.org/coprs/$PROJECT/builds/)." >> "$GITHUB_STEP_SUMMARY"
           if [[ -n $before && $before == "$(python3 -m scripts.ci.schedule)" ]]; then
             echo "receipt=$before" >> "$GITHUB_OUTPUT"

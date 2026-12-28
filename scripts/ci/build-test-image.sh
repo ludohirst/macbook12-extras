@@ -8,8 +8,9 @@ case ${1:-} in
         "$engine" build --tag macbook12-copr -f - scripts/ci <<'DOCKER'
 FROM macbook12-fedora45
 RUN dnf -y --setopt=install_weak_deps=False install copr-cli python3-rpm python3-requests
-COPY copr.py /copr.py
-ENTRYPOINT ["python3", "/copr.py"]
+WORKDIR /
+COPY copr.py copr_repo.py /scripts/ci/
+ENTRYPOINT ["python3", "-m", "scripts.ci.copr"]
 DOCKER
         exit 0
         ;;
