@@ -21,20 +21,10 @@ esac
 
 context=$(mktemp -d)
 trap 'rm -rf -- "$context"' EXIT
-python3 scripts/ci/packages.py --integration > "$context/plan"
-# The disposable online stage only sees the inventory and Fedora dependencies.
-while read -r id kind _; do
-    if [[ $kind == akmod ]]; then
-        printf '%s\n' akmods kmod kmodtool gcc make elfutils-libelf-devel patch
-    fi
-    if [[ -f tests/$id/dependencies.txt ]]; then
-        awk 'NF { print }' "tests/$id/dependencies.txt"
-    fi
-done < "$context/plan" | sort -u > "$context/dependencies.txt"
+python3 scripts/ci/packages.py --integration-dependencies > "$context/dependencies.txt"
 
 "$engine" build --tag macbook12-integration -f - "$context" <<'DOCKER'
 FROM macbook12-fedora45
 COPY dependencies.txt /tmp/dependencies.txt
 RUN dnf -y --setopt=install_weak_deps=False install createrepo_c diffutils $(cat /tmp/dependencies.txt)
-COPY plan /integration.plan
 DOCKER

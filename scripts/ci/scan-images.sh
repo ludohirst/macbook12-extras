@@ -3,6 +3,21 @@
 set -euo pipefail
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.."
 engine=${CONTAINER_ENGINE:-docker}
+scope=${1-all}
+if (( $# > 1 )) || [[ ! $scope =~ ^[a-z0-9-]+(\ [a-z0-9-]+)*$ ]]; then
+    echo "Expected all or a space-separated list of image names" >&2
+    exit 2
+fi
+if [[ $scope == all ]]; then
+    targets=()
+    for file in containers/*/Dockerfile; do
+        targets+=("$(basename "$(dirname "$file")")")
+    done
+    targets+=(source-check integration copr)
+else
+    read -r -a targets <<< "$scope"
+fi
+echo "Selected CI images: ${targets[*]}"
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
 mkdir "$work/db"
@@ -29,15 +44,23 @@ scan() {
     fi
 }
 
-for file in containers/*/Dockerfile; do
-    image=macbook12-$(basename "$(dirname "$file")")
-    if [[ $image != macbook12-grype ]]; then
-        "$engine" build --pull --tag "$image" "$(dirname "$file")"
+base_built=false
+for target in "${targets[@]}"; do
+    if [[ $base_built == false && $target =~ ^(fedora45|source-check|integration|copr)$ ]]; then
+        "$engine" build --pull --tag macbook12-fedora45 containers/fedora45
+        base_built=true
     fi
-    scan "$image"
-done
-for target in source-check integration copr; do
-    scripts/ci/build-test-image.sh "$target"
+    case "$target" in
+        grype|fedora45) ;;
+        source-check|integration|copr) scripts/ci/build-test-image.sh "$target" ;;
+        *)
+            test -f "containers/$target/Dockerfile"
+            "$engine" build --pull --tag "macbook12-$target" "containers/$target"
+            ;;
+    esac
     scan "macbook12-$target"
 done
-exit "$result"
+if (( result )); then exit "$result"; fi
+if [[ -n ${GITHUB_OUTPUT:-} && " ${targets[*]} " == *" mock "* && " ${targets[*]} " == *" packit "* ]]; then
+    echo "builders=true" >> "$GITHUB_OUTPUT"
+fi

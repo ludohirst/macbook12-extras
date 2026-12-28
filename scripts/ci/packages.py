@@ -43,22 +43,29 @@ def rpm_outputs(spec):
     return {"arch": arch, "binaries": names}
 
 
+def is_driver(name, config):
+    identifier(name)
+    if (not isinstance(config, dict) or set(config) - {"paths", "downstream_package_name", "env"}
+            or config.get("paths") != [f"packages/{name}"]):
+        raise ValueError(f"{name}: expected a single Packit path packages/{name}")
+    return identifier(config.get("downstream_package_name")).endswith("-kmod")
+
+
 def describe(root, name, config):
-    directory = root / "packages" / identifier(name)
+    driver = is_driver(name, config)
+    directory = root / "packages" / name
     specs = list(directory.glob("*.spec"))
     if len(specs) != 1 or not specs[0].is_file() or specs[0].is_symlink():
         raise ValueError(f"{name}: expected exactly one regular .spec file")
     spec = specs[0]
     identifier(spec.stem)
-    if (not isinstance(config, dict) or set(config) - {"paths", "downstream_package_name", "env"}
-            or config.get("paths") != [f"packages/{name}"]
-            or config.get("downstream_package_name") != spec.stem):
+    if config["downstream_package_name"] != spec.stem:
         raise ValueError(f"{name}: Packit must select packages/{name}/{spec.name}")
     if not (directory / "src").is_dir():
         raise ValueError(f"{name}: missing src directory")
     tests = root / "tests" / name
     required = [tests / "build-target.sh"]
-    if spec.stem.endswith("-kmod"):
+    if driver:
         env = config.get("env")
         if not isinstance(env, dict) or set(env) - {"KERNEL_BUILD"} != {"MODULE_NAME"}:
             raise ValueError(f"{name}: expected MODULE_NAME and optional KERNEL_BUILD in env")
@@ -87,6 +94,23 @@ def packit_config(root):
     return config
 
 
+def integration_dependencies(root):
+    dependencies = set()
+    for name, config in packit_config(root)["packages"].items():
+        driver = is_driver(name, config)
+        path = root / "tests" / name / "dependencies.txt"
+        if path.resolve() != path.absolute():
+            raise ValueError(f"Unexpected symlink in {path}")
+        if driver:
+            dependencies.update(("akmods", "kmod", "kmodtool", "gcc", "make", "elfutils-libelf-devel", "patch"))
+            if not path.exists():
+                continue
+        if not path.is_file():
+            raise ValueError(f"Missing dependency list: {path}")
+        dependencies.update(path.read_text().split())
+    return sorted(dependencies)
+
+
 def discover(root):
     packages = packit_config(root)["packages"]
     matrix = [describe(root, name, config) for name, config in packages.items()]
@@ -113,10 +137,15 @@ if __name__ == "__main__":
     group.add_argument("--ids", action="store_true", help="List one package ID per line")
     group.add_argument("--lookup", metavar="ID", help="Print build parameters for ID")
     group.add_argument("--integration", action="store_true", help="Print expected RPMs for installation")
+    group.add_argument("--integration-dependencies", action="store_true", help="List dependencies for the test image")
     group.add_argument("--publish", action="store_true", help="Show the validated COPR destination and packages")
     args = parser.parse_args()
     root = Path(__file__).resolve().parents[2]
     try:
+        if args.integration_dependencies:
+            for dependency in integration_dependencies(root):
+                print(dependency)
+            raise SystemExit(0)
         packages = discover(root)
         if args.publish:
             packages = publication(root, packages)
