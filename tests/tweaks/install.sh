@@ -9,9 +9,9 @@ base=/usr/libexec/macbook12-tweaks
 units=/usr/lib/systemd/system
 camera=/usr/lib/dracut/dracut.conf.d/90-facetimehd-late-load.conf
 rpms=("$1"/*.noarch.rpm)
-test "${#rpms[@]}" -eq 4
+test "${#rpms[@]}" -eq 5
 rpm -qpl "${rpms[@]}" | awk '
-    /^\/usr\/libexec\/macbook12-tweaks(\/macbook12-(nvme|wifi-suspend|camera-resume|cpu-resume))?$/ {next}
+    /^\/usr\/libexec\/macbook12-tweaks(\/macbook12-(nvme|wifi-suspend|camera-resume|cpu-resume|efi-resume))?$/ {next}
     /^\/usr\/(lib|share)\// {next}
     {print "Unexpected payload path", $0; exit 1}
 '
@@ -53,7 +53,7 @@ verify_pending() {
     echo "Verified pending $2 recovery prevents removal."
 }
 
-for name in macbook12-{nvme,wifi-suspend,cpu-resume,camera-config}; do
+for name in macbook12-{nvme,wifi-suspend,cpu-resume,efi-resume,camera-config}; do
     dnf -y --nogpgcheck --disablerepo='*' --setopt=install_weak_deps=False install "$1/$name"-*.noarch.rpm
     rpm -V "$name"
     test ! -e /etc/macbook12-tweaks
@@ -82,6 +82,10 @@ for name in macbook12-{nvme,wifi-suspend,cpu-resume,camera-config}; do
             cmp "$dropin" "${dropin##*/}"
             systemd-analyze verify --man=no --recursive-errors=no "$units/systemd-suspend.service"
             verify_pending macbook12-cpu-resume.pending CPU
+            ;;
+        macbook12-efi-resume)
+            verify_service "$name" systemd-suspend.service "$name"
+            verify_pending macbook12-efi-resume.pending EFI
             ;;
         macbook12-camera-config)
             cmp <(printf 'fix=camera\n'; cat ../../../scripts/build/first-install-dracut.sh) \
