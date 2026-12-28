@@ -17,7 +17,7 @@ done
 
 Name:           %{kmodname}-kmod
 Version:        0.1
-Release:        9%{?dist}
+Release:        10%{?dist}
 Summary:        Replacement CS420x kernel module for the 12-inch MacBook
 License:        GPL-2.0-or-later
 URL:            https://github.com/leifliddy/macbook12-audio-driver
@@ -41,11 +41,12 @@ Build the replacement CS420x codec module for the 2016 and 2017 12-inch MacBook.
 
 %if "%{?kernels}" == ""
 %package -n %{kmodname}
-Summary:        Module selection configuration for MacBook 12 audio
+Summary:        CS420x module selection and WirePlumber configuration for MacBook 12
 Provides:       %{kmodname}-kmod-common = %{version}-%{release}
 
 %description -n %{kmodname}
-Configure depmod to prefer the packaged CS420x module when available.
+Prefer the packaged CS420x module and configure software volume and speaker
+channel mapping in WirePlumber.
 %endif
 
 %prep
@@ -55,13 +56,11 @@ if [ "0%{?fedora}" -ne 45 ]; then
 fi
 %{?kmodtool_check}
 %setup -q -c -T -n %{kmodname} -a 1
+tar -xzf "%{SOURCE0}" --strip-components=1 --wildcards --no-wildcards-match-slash \
+    'macbook12-audio-driver-*/patch_cirrus' \
+    'macbook12-audio-driver-*/contrib/wireplumber/wireplumber.conf.d'
 codec=sound/hda/codecs/cirrus
-mkdir -p "$codec"
-tar -xzf "%{SOURCE0}" -C "$codec" --strip-components=2 --wildcards \
-    'macbook12-audio-driver-*/patch_cirrus/cs420x.c' \
-    'macbook12-audio-driver-*/patch_cirrus/patch_cirrus_a1534_setup.h' \
-    'macbook12-audio-driver-*/patch_cirrus/patch_cirrus_a1534_pcm.h' \
-    'macbook12-audio-driver-*/patch_cirrus/Makefile_cs420x'
+mv patch_cirrus "$codec"
 mv "$codec/Makefile_cs420x" "$codec/Kbuild"
 # Modern HDA uses the remove callback.
 pcm="$codec/patch_cirrus_a1534_pcm.h"
@@ -86,6 +85,8 @@ done
 install -d "%{buildroot}%{_prefix}/lib/depmod.d"
 printf 'override snd-hda-codec-cs420x * extra/%s\n' '%{kmodname}' \
     > "%{buildroot}%{_prefix}/lib/depmod.d/%{kmodname}.conf"
+install -D -m 0644 -t "%{buildroot}%{_datadir}/wireplumber/wireplumber.conf.d" \
+    contrib/wireplumber/wireplumber.conf.d/*.conf
 %{akmod_install}
 %else
 for kernel in %{kernel_versions}; do
@@ -107,9 +108,13 @@ done
 %files -n %{kmodname}
 %license LICENSES/preferred/GPL-2.0
 %{_prefix}/lib/depmod.d/%{kmodname}.conf
+%{_datadir}/wireplumber/wireplumber.conf.d/*.conf
 %endif
 
 %changelog
+* Mon Dec 28 2026 Ludo Hirst - 0.1-10
+- Update the driver for headset support and ship its WirePlumber configuration.
+
 * Sun Dec 27 2026 Ludo Hirst - 0.1-9
 - Build directly from the driver and header archives.
 

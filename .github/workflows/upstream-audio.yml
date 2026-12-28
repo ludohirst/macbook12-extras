@@ -48,7 +48,7 @@ jobs:
             fi
           fi
           if [[ ! -s $patch ]]; then
-            echo 'The four packaged driver files match upstream.' >> "$GITHUB_STEP_SUMMARY"
+            echo 'The audio driver and WirePlumber configuration match upstream.' >> "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
           git apply --stat "$patch" >> "$GITHUB_STEP_SUMMARY"

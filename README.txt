@@ -7,7 +7,7 @@ sudo dnf copr enable ludohirst/macbook12-extras-testing
 
 install whichever fixes you need
 
-leifliddy's cs420x audio driver
+leifliddy's cs420x audio driver and wireplumber config
 sudo dnf install akmod-macbook12-audio
 
 eduroam fix for the BCM4350
