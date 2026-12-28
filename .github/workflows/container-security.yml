@@ -2,9 +2,8 @@ name: Container security
 
 on:
   schedule:
-    - cron: '47 8 * * 1'
+    - cron: '17 6 * * 0'
   workflow_dispatch:
-  workflow_call:
   push:
     branches: [main]
     paths:
@@ -13,6 +12,7 @@ on:
       - packages/*/*.spec
       - tests/*/dependencies.txt
       - scripts/ci/build-test-image.sh
+      - scripts/ci/builders.py
       - scripts/ci/copr.py
       - scripts/ci/driver-sources.sh
       - scripts/ci/packages.py
@@ -26,7 +26,11 @@ permissions:
 jobs:
   scan:
     name: Scan CI images with Grype
-    if: github.repository == 'ludohirst/macbook12-extras'
+    if: github.repository == 'ludohirst/macbook12-extras' && github.ref == 'refs/heads/main'
+    permissions:
+      contents: read
+      actions: read
+      packages: write
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -37,3 +41,19 @@ jobs:
         run: scripts/ci/setup-runner.sh minimal
       - name: Check for fixable high or critical vulnerabilities
         run: scripts/ci/scan-images.sh
+      - name: Push the scanned Packit and Mock images to GHCR
+        id: publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -m scripts.ci.builders publish
+      - name: Record both registry digests for package builds
+        if: steps.publish.outputs.receipt != ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ steps.publish.outputs.receipt }}
+          path: |
+            containers/packit/Dockerfile
+            containers/mock/Dockerfile
+          if-no-files-found: error
+          retention-days: 7
+          overwrite: true

@@ -45,12 +45,10 @@ stage() {
     if [[ -f $tests/dependencies.txt ]]; then
         mapfile -t deps < "$tests/dependencies.txt"
     fi
-    if [[ $PACKAGE_TYPE == akmod ]]; then
-        deps+=(akmods distribution-gpg-keys gzip openssl "${tools[@]}")
-    else
-        deps+=(diffutils grep)
+    if [[ $PACKAGE_TYPE == rpm ]]; then deps+=(diffutils grep); fi
+    if (( ${#deps[@]} )); then
+        dnf -y --setopt=install_weak_deps=False install "${deps[@]}"
     fi
-    dnf -y --setopt=install_weak_deps=False install mock python3-rpm rpm-build xz zstd "${deps[@]}"
     mkdir -p "$output"
     if [[ $PACKAGE_TYPE == akmod ]]; then
         (cd "$package_dir/src" && sha256sum --check --strict sources.lock)

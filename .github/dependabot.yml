@@ -27,6 +27,7 @@ updates:
       - fedora
     directories:
       - /containers/fedora45
+      - /containers/mock
       - /containers/packit
       - /containers/audit
       - /containers/grype

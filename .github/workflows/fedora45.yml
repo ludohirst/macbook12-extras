@@ -55,6 +55,7 @@ jobs:
       quick: ${{ steps.check.outputs.quick }}
       verified: ${{ github.event_name == 'schedule' && steps.schedule.outputs.verified == 'true' }}
       scan: ${{ steps.check.outputs.scan }}
+      builders: ${{ steps.builders.outputs.images }}
       kernels: ${{ steps.targets.outputs.kernels }}
       cache-key: ${{ steps.targets.outputs.key }}
       matrix: ${{ steps.schedule.outputs.matrix }}
@@ -97,12 +98,20 @@ jobs:
           echo "kernels=$kernels" >> "$GITHUB_OUTPUT"
           echo "Selected $CHANNEL targets: $kernels" >> "$GITHUB_STEP_SUMMARY"
 
+      - name: Select scanned builders for these Dockerfiles
+        id: builders
+        if: steps.check.outputs.quick != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -m scripts.ci.builders select
+
       - name: Select exact artifacts and schedule missing builds
         id: schedule
         if: steps.check.outputs.quick != 'true'
         shell: bash
         env:
           FORCE_BUILD: ${{ github.event.schedule == '47 7 * * 0' || (github.event_name == 'workflow_dispatch' && inputs.force) }}
+          RPM_BUILDERS: ${{ steps.builders.outputs.images }}
           GH_TOKEN: ${{ github.token }}
         run: python3 -m scripts.ci.fingerprint | tee -a "$GITHUB_STEP_SUMMARY"
 
@@ -134,9 +143,17 @@ jobs:
           key: ${{ steps.targets.outputs.key }}
 
   scan:
+    name: Scan CI images with Grype
     needs: plan
     if: needs.plan.outputs.scan == 'true'
-    uses: $/.github/workflows/container-security.yml
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: scripts/ci/setup-runner.sh minimal
+      - run: scripts/ci/scan-images.sh
 
   packages:
     name: Verify ${{ matrix.id }}
@@ -146,12 +163,16 @@ jobs:
       needs.plan.outputs.matrix != '' && needs.plan.outputs.matrix != '[]'
     runs-on: ubuntu-24.04
     timeout-minutes: 45
+    permissions:
+      contents: read
+      packages: read
     strategy:
       fail-fast: false
       matrix:
         include: ${{ fromJSON(needs.plan.outputs.matrix) }}
     env:
       PACKAGE_ID: ${{ matrix.id }}
+      RPM_BUILDERS: ${{ needs.plan.outputs.builders }}
     steps:
       - name: Check out sources
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -178,7 +199,14 @@ jobs:
         run: python3 -m scripts.ci.fingerprint "$PACKAGE_ID" --expect "$EXPECTED"
 
       - name: Prepare the Fedora build environment
+        if: matrix.type == 'akmod'
         run: scripts/build/fedora45.sh image
+
+      - name: Pull Packit and Mock by digest
+        if: needs.plan.outputs.builders != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -m scripts.ci.builders pull
 
       - name: Restore the selected kernel RPMs
         if: matrix.type == 'akmod'
@@ -270,6 +298,7 @@ jobs:
           TARGETS: ${{ needs.plan.outputs.kernels }}
           GH_TOKEN: ${{ github.token }}
           SELECTED_RPMS: ${{ needs.plan.outputs.selected }}
+          RPM_BUILDERS: ${{ needs.plan.outputs.builders }}
         run: |
           mkdir -p dist/targets
           tr ' ' '\n' <<< "$TARGETS" > dist/targets/kernels.txt
@@ -347,6 +376,7 @@ jobs:
           TARGETS: ${{ needs.plan.outputs.kernels }}
           SELECTED_RPMS: ${{ needs.plan.outputs.selected }}
           EXPECTED_SRPMS: ${{ needs.integration.outputs.srpms }}
+          RPM_BUILDERS: ${{ needs.plan.outputs.builders }}
           GH_TOKEN: ${{ github.token }}
         run: |
           mkdir -p dist/targets
