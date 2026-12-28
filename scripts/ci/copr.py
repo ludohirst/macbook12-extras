@@ -210,17 +210,25 @@ def idle(project):
         offset += len(page["items"])
 
 
+def check_packages(project, chroot, packages, sources):
+    planned = {s.name: (s.arch, s.binaries) for s in sources}
+    split = copr_repo.check_packages(project, chroot, packages, planned)
+    if split and any(rpm.labelCompare(s.evr, ("0", "1.4", "1.fc45")) <= 0
+                     for s in sources if s.name in copr_repo.TWEAKS_REPLACEMENTS):
+        raise ValueError("Split packages must upgrade macbook12-tweaks 1.4-1")
+    return split
+
+
 def inspect(project, chroot, url):
     sources = candidates(chroot).values()
     idle(project)
     packages = packages_in(project)
-    if set(packages) != {s.name for s in sources}:
-        raise ValueError("COPR must contain exactly the planned packages")
+    split_tweaks = check_packages(project, chroot, packages, sources)
     public = copr_repo.inventory(url)
     for attempt in range(10):
         staged = copr_repo.inventory(f"{url}-devel")
         try:
-            copr_repo.check_inventory(sources, public, staged)
+            copr_repo.check_inventory(sources, public, staged, split_tweaks=split_tweaks)
             break
         except copr_repo.IncompleteRepository:
             if attempt == 9:

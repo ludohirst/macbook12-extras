@@ -189,6 +189,27 @@ jobs:
             path.touch()
         self.assertEqual(self.original, self.digest())
 
+    def test_tweaks_only_share_the_common_test_helpers(self):
+        for name in ("nvme", "efi-resume"):
+            self.config["packages"][name] = {
+                "paths": [f"packages/{name}"], "downstream_package_name": f"macbook12-{name}",
+            }
+            directory = self.root / "packages" / name
+            (directory / "src").mkdir(parents=True)
+            (directory / f"macbook12-{name}.spec").write_text("BuildArch: noarch\n%files\n")
+            tests = self.root / "tests" / name
+            tests.mkdir()
+            for path in ("build-target.sh", "install.sh", "dependencies.txt"):
+                (tests / path).touch()
+        (self.root / "tests/tweaks").mkdir()
+        for path, expected in (("packages/efi-resume/src/helper", {"efi-resume"}),
+                               ("tests/nvme/install.sh", {"nvme"}),
+                               ("tests/tweaks/fixture.sh", {"nvme", "efi-resume"})):
+            before = [self.digest(i) for i in range(4)]
+            (self.root / path).write_text("changed")
+            changed = {p["id"] for i, p in enumerate(discover(self.root)) if self.digest(i) != before[i]}
+            self.assertEqual(changed, expected, path)
+
     def test_plan_only_schedules_missing_builds(self):
         env = dict(GITHUB_RUN_ID="101", GITHUB_SERVER_URL="https://github.com", GITHUB_REPOSITORY="o/r")
         prior = {"run": 40, "id": 1001}

@@ -50,7 +50,6 @@ def build_workflow_digest(path):
 def inputs(root, target):
     package = target["id"]
     kernels = []
-    extra = []
     if target["type"] == "akmod":
         kernels = (root / "dist/targets/kernels.txt").read_text().splitlines()
         if len(kernels) != 2 or kernels[0] == kernels[1] or not all(
@@ -60,6 +59,8 @@ def inputs(root, target):
 
         extra = ["scripts/ci/driver-sources.sh", "scripts/ci/audit.sh", ".gitleaks.toml", "containers/audit",
                  f"scripts/upstream/{package}*.sh"]
+    else:
+        extra = ["tests/tweaks/"]
     paths = subprocess.check_output(
         ["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard",
          "--", *SHARED, *extra, f"packages/{package}/{target['spec']}", f"packages/{package}/src/",

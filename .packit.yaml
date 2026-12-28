@@ -10,9 +10,21 @@ packages:
     env:
       MODULE_NAME: brcmfmac
       KERNEL_BUILD: per-kernel
-  tweaks:
-    paths: [packages/tweaks]
-    downstream_package_name: macbook12-tweaks
+  nvme:
+    paths: [packages/nvme]
+    downstream_package_name: macbook12-nvme
+  wifi-suspend:
+    paths: [packages/wifi-suspend]
+    downstream_package_name: macbook12-wifi-suspend
+  camera-config:
+    paths: [packages/camera-config]
+    downstream_package_name: macbook12-camera-config
+  cpu-resume:
+    paths: [packages/cpu-resume]
+    downstream_package_name: macbook12-cpu-resume
+  efi-resume:
+    paths: [packages/efi-resume]
+    downstream_package_name: macbook12-efi-resume
 
 preserve_spec: true
 actions:
@@ -35,7 +47,7 @@ srpm_build_deps:
 jobs:
   - job: copr_build
     trigger: ignore  # GitHub Actions submits the tested SRPMs directly.
-    packages: [audio, wifi, tweaks]
+    packages: [audio, wifi, nvme, wifi-suspend, camera-config, cpu-resume, efi-resume]
     branch: main
     owner: ludohirst
     project: macbook12-extras-testing

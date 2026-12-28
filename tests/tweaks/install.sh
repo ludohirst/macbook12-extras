@@ -1,27 +1,4 @@
-#!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-2.0-or-later
-set -euo pipefail
-shopt -s failglob
-[[ $EUID == 0 && -d /ci-output && $1 == /ci-output/mock-rpms ]]
-[[ $(awk 'NR > 2 { print $1 }' /proc/net/dev) == lo: ]]
-cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../../packages/tweaks/src"
-base=/usr/libexec/macbook12-tweaks
-units=/usr/lib/systemd/system
-camera=/usr/lib/dracut/dracut.conf.d/90-facetimehd-late-load.conf
-rpms=("$1"/*.noarch.rpm)
-test "${#rpms[@]}" -eq 5
-rpm -qpl "${rpms[@]}" | awk '
-    /^\/usr\/libexec\/macbook12-tweaks(\/macbook12-(nvme|wifi-suspend|camera-resume|cpu-resume|efi-resume))?$/ {next}
-    /^\/usr\/(lib|share)\// {next}
-    {print "Unexpected payload path", $0; exit 1}
-'
-for file in "${rpms[@]}"; do
-    rpm -qp --requires "$file" | awk '
-        /^(sudo|rpm|grubby|wpa_supplicant|diffutils|grep)([[:space:]]|$)/ || /^macbook12-/ {
-            print "Unexpected dependency", $0; exit 1
-        }
-    '
-done
 
 verify_owner() {
     local path
@@ -53,53 +30,48 @@ verify_pending() {
     echo "Verified pending $2 recovery prevents removal."
 }
 
-for name in macbook12-{nvme,wifi-suspend,cpu-resume,efi-resume,camera-config}; do
-    dnf -y --nogpgcheck --disablerepo='*' --setopt=install_weak_deps=False install "$1/$name"-*.noarch.rpm
+install_tweak() {
+    shopt -s failglob
+    [[ $EUID == 0 && -d /ci-output && $1 == /ci-output/mock-rpms ]]
+    [[ $(awk 'NR > 2 { print $1 }' /proc/net/dev) == lo: ]]
+    cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../../packages/$PACKAGE_ID/src"
+    base=/usr/libexec/macbook12-tweaks
+    units=/usr/lib/systemd/system
+    local rpms
+    name=macbook12-$PACKAGE_ID
+    rpms=("$1"/*.noarch.rpm)
+    test "${#rpms[@]}" -eq 1
+    test "$(rpm -qp --qf '%{NAME}' "${rpms[0]}")" = "$name"
+    rpm -qpl "${rpms[0]}" | awk '
+        /^\/usr\/libexec\/macbook12-tweaks(\/macbook12-(nvme|wifi-suspend|camera-resume|cpu-resume|efi-resume))?$/ {next}
+        /^\/usr\/(lib|share)\// {next}
+        {print "Unexpected payload path", $0; exit 1}
+    '
+    rpm -qp --requires "${rpms[0]}" | awk '
+        /^(sudo|rpm|grubby|wpa_supplicant|diffutils|grep)([[:space:]]|$)/ || /^macbook12-/ {
+            print "Unexpected dependency", $0; exit 1
+        }
+    '
+    dnf -y --nogpgcheck --disablerepo='*' --setopt=install_weak_deps=False install "${rpms[0]}"
     rpm -V "$name"
     test ! -e /etc/macbook12-tweaks
     test "$(rpm -q --qf '%{LICENSE}' "$name")" = MIT
-    expected=(LICENSE)
-    if [[ $name == macbook12-wifi-suspend ]]; then expected+=(LICENSE.omarchy); fi
+    shift
+    local expected=(LICENSE "$@") licenses path
     mapfile -t licenses < <(rpm -q --licensefiles "$name")
     [[ ${licenses[*]##*/} == "${expected[*]}" ]]
     for path in "${licenses[@]}"; do
         verify_owner "$path"
         cmp "$path" "${path##*/}"
     done
-    case $name in
-        macbook12-nvme)
-            verify_service macbook12-nvme multi-user.target macbook12-nvme
-            ;;
-        macbook12-wifi-suspend)
-            verify_service macbook12-wifi-recovery systemd-suspend.service macbook12-wifi-suspend
-            verify_pending macbook12-wifi-suspend.device Wi-Fi
-            ;;
-        macbook12-cpu-resume)
-            dropin=$units/systemd-suspend.service.d/50-macbook12-cpu-resume.conf
-            verify_owner "$base/$name" "$dropin"
-            test -x "$base/$name"
-            cmp "$base/$name" "$name"
-            cmp "$dropin" "${dropin##*/}"
-            systemd-analyze verify --man=no --recursive-errors=no "$units/systemd-suspend.service"
-            verify_pending macbook12-cpu-resume.pending CPU
-            ;;
-        macbook12-efi-resume)
-            verify_service "$name" systemd-suspend.service "$name"
-            verify_pending macbook12-efi-resume.pending EFI
-            ;;
-        macbook12-camera-config)
-            cmp <(printf 'fix=camera\n'; cat ../../../scripts/build/first-install-dracut.sh) \
-                <(rpm -q --qf '%{POSTTRANS}' "$name")
-            verify_owner "$camera"
-            cmp "$camera" "${camera##*/}"
-            verify_service macbook12-camera-resume systemd-suspend.service macbook12-camera-resume
-            verify_pending macbook12-camera-resume.pending Camera
-            ;;
-    esac
+}
+
+remove_tweak() {
+    local files mode path
     files=$(rpm -q --qf '[%{FILEMODES:perms} %{FILENAMES}\n]' "$name")
     rpm -e "$name"
     while read -r mode path; do
         [[ $mode == d* || ( ! -e $path && ! -L $path ) ]]
     done <<< "$files"
     echo "Verified independent installation and rollback of $name"
-done
+}

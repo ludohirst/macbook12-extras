@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 import datetime as dt
+from dataclasses import replace
 import hashlib
 import io
 from pathlib import Path
@@ -54,6 +55,31 @@ class CoprTest(unittest.TestCase):
         self.api.return_value = {"items": []}
         self.assertEqual(copr.plan(PROJECT, CHROOT), "audio,wifi")
         self.build.assert_not_called()
+
+    def test_only_final_tweaks_build_can_coexist_with_all_five_replacements(self):
+        names = ("nvme", "wifi-suspend", "cpu-resume", "efi-resume", "camera-config")
+        sources = [copr.Source(f"macbook12-{name}", self.root, ("0", "1.4", "2.fc45"),
+                               "noarch", (f"macbook12-{name}",)) for name in names]
+        packages = {source.name: {} for source in sources}
+        self.assertFalse(copr.check_packages(PROJECT, CHROOT, packages, sources))
+        final = {"id": 11606047, "state": "succeeded", "chroots": [CHROOT]}
+        builds = {"latest": final, "latest_succeeded": final}
+        packages["macbook12-tweaks"] = {"builds": builds}
+        self.assertTrue(copr.check_packages(PROJECT, CHROOT, packages, sources))
+        for project, chroot, inventory, plan in (
+            ("another/project", CHROOT, packages, sources),
+            (PROJECT, "fedora-46-x86_64", packages, sources),
+            (PROJECT, CHROOT, packages | {"other": {}}, sources),
+            (PROJECT, CHROOT, {k: v for k, v in packages.items() if k != sources[-1].name}, sources[:-1]),
+            (PROJECT, CHROOT, packages, [*sources[:-1], replace(sources[-1], binaries=("other",))]),
+            (PROJECT, CHROOT, packages, [*sources[:-1], replace(sources[-1], evr=("0", "1.4", "1.fc45"))]),
+        ):
+            with self.assertRaises(ValueError):
+                copr.check_packages(project, chroot, inventory, plan)
+        for field in builds:
+            for build in (None, final | {"id": 11606048}, final | {"state": "failed"}):
+                with patch.dict(builds, {field: build}), self.assertRaises(ValueError):
+                    copr.check_packages(PROJECT, CHROOT, packages, sources)
 
     def test_publish_only_new_noarch_tweaks(self):
         source = self.root / "macbook12-tweaks-1.0-9.fc45.src.rpm"

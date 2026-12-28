@@ -80,6 +80,24 @@ class RepositoryTests(unittest.TestCase):
                 repo.verify_build(URL, 42, SOURCE, STAGED)
             download.assert_called_once_with(f"{URL}-devel/Packages/t/{SOURCE.path.name}", "b" * 64)
 
+    def test_retired_source_may_only_remain_unchanged_or_age_out(self):
+        historical = {("macbook12-tweaks", "src", evr): digest for evr, digest in repo.TWEAKS_HISTORY.items()}
+        public = PUBLIC | historical
+        repo.check_inventory([SOURCE], public, STAGED | historical, split_tweaks=True)
+        repo.check_inventory([SOURCE], public, STAGED, split_tweaks=True)
+        with self.assertRaises(ValueError):
+            repo.check_inventory([SOURCE], public, STAGED | historical)
+        original = next(iter(historical))
+        for baseline, staged in (
+            (PUBLIC, STAGED | historical),
+            (public, STAGED | {original: "a" * 64}),
+            (public | {original: "a" * 64}, STAGED),
+            (public | {("macbook12-tweaks", "src", ("0", "1.5", "1.fc45")): historical[original]}, STAGED),
+            (public | {("macbook12-tweaks", "noarch", original[2]): historical[original]}, STAGED),
+        ):
+            with self.assertRaises(ValueError):
+                repo.check_inventory([SOURCE], baseline, staged, split_tweaks=True)
+
 
 class PromotionTests(unittest.TestCase):
     def setUp(self):
