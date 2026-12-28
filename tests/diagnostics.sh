@@ -27,6 +27,9 @@ echo 0x14e4 > "$wifi/vendor"
 echo 0x43a3 > "$wifi/device"
 echo 0x106b > "$wifi/subsystem_vendor"
 touch etc/macbook12-tweaks/camera.disabled etc/systemd/system/nvme-disable-d3cold.service
+mkdir -p sys/devices/system/cpu
+echo 0-3 > sys/devices/system/cpu/online
+touch etc/macbook12-tweaks/cpu-resume.disabled run/macbook12-{cpu,camera}-resume.pending
 echo pending > run/macbook12-wifi-suspend.device
 rpm() { [[ $1 == -qa ]] && echo macbook12-nvme-1.2; }
 modinfo() {
@@ -38,7 +41,8 @@ out=$(PATH="$work/bin" /usr/bin/bash check)
 for expected in 'Model  MacBook10,1' '[s2idle] deep' 'Apple SSD D3cold allowed  0' \
     'bound to brcmfmac  0000:02:00.0' 'Wi-Fi recovery pending' 'macbook12-nvme-1.2' \
     'snd-hda-codec-cs420x  runtime=present' 'brcmfmac  runtime=not seen  on disk=/extra/brcmfmac.ko (1.0)' \
-    'camera.disabled' 'nvme-disable-d3cold.service'; do
+    'Online CPUs  0-3' 'CPU recovery pending' 'Camera recovery pending' \
+    'cpu-resume.disabled' 'camera.disabled' 'nvme-disable-d3cold.service'; do
     grep -Fq "$expected" <<< "$out"
 done
 echo 'Read-only diagnostic checks passed.'

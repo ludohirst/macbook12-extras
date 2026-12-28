@@ -15,6 +15,8 @@ invalid() { echo "Invalid COPR publication plan or source RPM: $1" >&2; exit 1; 
 declare -A seen=()
 names=()
 nevras=()
+srpms=()
+outputs_by_source=()
 [[ -f $sources/plan && ! -L $sources/plan ]] || invalid plan
 mapfile -t plan < "$sources/plan"
 for row in "${plan[@]}"; do
@@ -35,12 +37,16 @@ for row in "${plan[@]}"; do
        $file == "$srpm-${evr#*:}.src.rpm" ]] || invalid "$id"
     names+=("${binaries[@]}")
     nevras+=("${binaries[@]/%/-$evr.$arch}")
+    srpms+=("$srpm")
+    outputs_by_source+=("${binaries[@]/#/$srpm:}")
 done
 (( ${#names[@]} )) || invalid plan
 expected=$(printf '%s\n' "${nevras[@]}" | sort)
 
 allow=$(IFS=,; echo "${names[*]}")
 public="copr:copr.fedorainfracloud.org:${project/\//:}"
+upgrades=("${nevras[@]}")
+additions=()
 
 verify() {
     local phase=$1 repo url available installed attempt
@@ -71,15 +77,37 @@ verify() {
         sleep 15
     done
 
-    local targets=("${nevras[@]}")
+    local targets=("${nevras[@]}") query=("${names[@]}") i package previous
     if [[ $phase == baseline ]]; then
-        [[ $(wc -l <<< "$available") == "${#names[@]}" ]] || { echo "Incomplete public repository" >&2; exit 1; }
-        targets=("${names[@]}")
+        # A new subpackage has no upgrade path. Require every output of the public SRPMs.
+        if (( $(wc -l <<< "$available") < ${#names[@]} )); then
+            previous=$(timeout 30 dnf -q --repo="$repo" --setopt="$repo.skip_if_unavailable=0" repoquery \
+                --available --arch=src --latest-limit=1 --qf '%{name}\n%{provides}\n' "${srpms[@]}" |
+                awk 'NF == 1 {src=$1; next}
+                     NF == 3 && $2 == "=" && src {print src ":" $1; next}
+                     NF {exit 1}' | sort)
+            for package in "${srpms[@]}"; do
+                grep -q "^$package:" <<< "$previous" || invalid baseline
+            done
+            for i in "${!outputs_by_source[@]}"; do
+                if grep -Fxq "${outputs_by_source[i]}" <<< "$previous"; then continue; fi
+                additions+=("${nevras[i]}")
+                unset 'query[i]' 'upgrades[i]' 'outputs_by_source[i]'
+            done
+            [[ $previous == "$(printf '%s\n' "${outputs_by_source[@]}" | sort)" ]] || invalid baseline
+        fi
+        [[ $(wc -l <<< "$available") == "${#query[@]}" ]] || { echo "Incomplete public repository" >&2; exit 1; }
+        targets=("${query[@]}")
     elif [[ $phase == upgrade ]]; then
-        transaction=("--disable-repo=$public" upgrade --no-allow-downgrade)
+        options+=("--disable-repo=$public")
+        transaction=(upgrade --no-allow-downgrade)
+        targets=("${upgrades[@]}")
     fi
     dnf -y "${options[@]}" "${transaction[@]}" --from-repo="$repo" "${targets[@]}"
-    installed=$(rpm -q --qf '%{NAME}-%{EPOCHNUM}:%{VERSION}-%{RELEASE}.%{ARCH}\n' "${names[@]}" | sort)
+    if [[ $phase == upgrade && ${#additions[@]} -gt 0 ]]; then
+        dnf -y "${options[@]}" install --no-allow-downgrade --from-repo="$repo" "${additions[@]}"
+    fi
+    installed=$(rpm -q --qf '%{NAME}-%{EPOCHNUM}:%{VERSION}-%{RELEASE}.%{ARCH}\n' "${query[@]}" | sort)
     [[ $installed == "$available" ]] || { echo "Unexpected installed RPMs: $installed" >&2; exit 1; }
     printf 'Installed signed RPMs from %s (%s):\n%s\n' "$project" "$phase" "$installed"
 }

@@ -1,0 +1,19 @@
+# SPDX-License-Identifier: MIT
+[Unit]
+Description=Defer FaceTime HD initialisation until after suspend
+Before=systemd-suspend.service
+StopWhenUnneeded=yes
+RefuseManualStart=yes
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+NoNewPrivileges=yes
+ProtectHome=yes
+PrivateTmp=yes
+ProtectSystem=full
+ExecStart=/usr/libexec/macbook12-tweaks/macbook12-camera-resume pre
+# Runs in the stop job after systemd-suspend.service returns.
+ExecStopPost=/usr/libexec/macbook12-tweaks/macbook12-camera-resume post
+TimeoutStartSec=10s
+TimeoutStopSec=30s
