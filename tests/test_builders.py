@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 import datetime as dt
+from io import StringIO
 import json
 import os
 from pathlib import Path
@@ -43,6 +44,65 @@ class Builders(unittest.TestCase):
                        dict(name=self.name.replace(self.key, "d" * 64)), dict(name="builders-latest")):
             self.assertEqual(self.select(item=change), [])
 
+    def test_find_builders_beyond_ten_unrelated_scans_but_never_past_a_failure(self):
+        runs = [self.run | {"id": i} for i in range(32, 19, -1)]
+
+        def get(path):
+            if path.endswith("/artifacts"):
+                return {"artifacts": [self.item] if path.endswith("/runs/20/artifacts") else []}
+            self.assertIn("per_page=100", path)
+            return {"workflow_runs": runs}
+
+        args = self.key, {"GITHUB_REPOSITORY_ID": "12"}, self.now, get
+        self.assertEqual(builders.select(*args), self.pair)
+        runs[5]["conclusion"] = "failure"
+        self.assertEqual(builders.select(*args), [])
+
+    def test_release_waits_for_publication_then_rechecks_the_planned_digests(self):
+        pending = self.run | {"status": "in_progress", "conclusion": None}
+        responses = [{"workflow_runs": [self.run]}, {"artifacts": [self.item]}]
+        with tempfile.TemporaryDirectory() as tmp, patch("time.sleep") as sleep, \
+                patch.object(builders, "fingerprint", return_value=self.key), \
+                patch.object(builders, "api", side_effect=[{"workflow_runs": []}, {"workflow_runs": [pending]}]
+                             + responses * 3), patch("sys.stdout", StringIO()), \
+                patch.dict(os.environ, GITHUB_EVENT_NAME="push", GITHUB_REPOSITORY_ID="12",
+                           GITHUB_OUTPUT=tmp + "/out", RPM_BUILDERS=" ".join(self.pair)):
+            builders.main("select")
+            self.assertEqual(sleep.call_count, 2)
+            self.assertEqual(Path(tmp, "out").read_text(), "images=" + " ".join(self.pair) + "\n")
+            builders.main("verify")
+            os.environ["RPM_BUILDERS"] = " ".join(self.pair).replace(self.digests[1], "d" * 64)
+            with self.assertRaisesRegex(SystemExit, "changed"):
+                builders.main("verify")
+
+    def test_no_local_release_when_history_fails_or_a_scan_never_finishes(self):
+        with patch.dict(os.environ, GITHUB_EVENT_NAME="schedule", GITHUB_REPOSITORY_ID="12", RPM_BUILDERS=""), \
+                patch("sys.stdout", StringIO()), patch("time.sleep"), patch.object(builders, "api") as get:
+            get.side_effect = OSError()
+            for command in ("select", "verify"):
+                with self.assertRaisesRegex(SystemExit, "No fresh"):
+                    builders.main(command)
+            get.side_effect = None
+            get.return_value = {"workflow_runs": [self.run | {"status": "queued"}]}
+            with patch("time.monotonic", side_effect=[0, 0, 1201]), self.assertRaisesRegex(SystemExit, "No fresh"):
+                builders.main("select")
+
+    def test_only_non_publishing_runs_can_fall_back_to_local_builders(self):
+        failed = {"workflow_runs": [self.run | {"conclusion": "failure"}]}
+        for event in ("push", "schedule", "pull_request", "workflow_dispatch"):
+            with self.subTest(event=event), tempfile.TemporaryDirectory() as tmp, \
+                    patch.dict(os.environ, GITHUB_EVENT_NAME=event, GITHUB_REPOSITORY_ID="12", GITHUB_OUTPUT=tmp+"/out"), \
+                    patch.object(builders, "api", return_value=failed), patch("time.sleep") as sleep, \
+                    patch("sys.stdout", StringIO()):
+                if event in ("push", "schedule"):
+                    with self.assertRaisesRegex(SystemExit, "No fresh"):
+                        builders.main("select")
+                    self.assertFalse(Path(tmp, "out").exists())
+                else:
+                    builders.main("select")
+                    sleep.assert_not_called()
+                    self.assertEqual(Path(tmp, "out").read_text(), "images=\n")
+
     def test_publish_only_records_both_pushed_digests(self):
         with tempfile.TemporaryDirectory() as tmp, patch("subprocess.run") as run, \
                 patch("subprocess.check_output") as inspect:
@@ -62,6 +122,35 @@ class Builders(unittest.TestCase):
                 tag = builders.reference(image) + ":fedora45"
                 expected.extend([["docker", "tag", "macbook12-" + image, tag], ["docker", "push", tag]])
             self.assertEqual(calls, expected)
+
+    def test_pull_retries_transient_errors_using_the_same_token_and_pins(self):
+        with patch.dict(os.environ, GITHUB_ACTOR="test", GH_TOKEN="secret", RPM_BUILDERS=" ".join(self.pair)), \
+                patch("subprocess.run") as run, patch("time.sleep") as sleep, patch("sys.stderr", StringIO()) as log:
+            run.side_effect = [subprocess.CalledProcessError(1, "docker", stderr="503 Unavailable secret"), None,
+                               subprocess.TimeoutExpired("docker", 180),
+                               subprocess.CalledProcessError(1, "docker", stderr="429 Too Many Requests"), None, None]
+            builders.main("pull")
+            first, retry, *pulls = run.call_args_list
+            self.assertEqual(first, retry)
+            self.assertEqual(first.kwargs["input"], "secret")
+            self.assertEqual(first.kwargs["timeout"], 30)
+            self.assertNotIn("secret", log.getvalue())
+            expected = [self.pair[0]] * 3 + [self.pair[1]]
+            self.assertEqual([c.args[0] for c in pulls], [["docker", "pull", ref] for ref in expected])
+            self.assertTrue(all(c.kwargs["timeout"] == 180 and c.kwargs["input"] is None for c in pulls))
+            self.assertEqual([c.args[0] for c in sleep.call_args_list], [2, 2, 4])
+
+    @patch("sys.stderr", StringIO())
+    def test_pull_stops_after_three_timeouts_or_one_auth_failure(self):
+        for error, attempts in ((subprocess.TimeoutExpired("docker", 30), 3),
+                                (subprocess.CalledProcessError(1, "docker", stderr="unauthorized"), 1)):
+            with patch.dict(os.environ, GITHUB_ACTOR="test", GH_TOKEN="test", RPM_BUILDERS=" ".join(self.pair)), \
+                    patch("subprocess.run", side_effect=error) as run, patch("time.sleep") as sleep:
+                with self.assertRaises(type(error)):
+                    builders.main("pull")
+                self.assertEqual(run.call_count, attempts)
+                self.assertEqual(sleep.call_count, attempts - 1)
+                self.assertFalse(Path(os.environ["DOCKER_CONFIG"]).exists())
 
     def test_pull_uses_temporary_credentials_and_fails_on_missing_image(self):
         with patch.dict(os.environ, GITHUB_ACTOR="test", GH_TOKEN="test", RPM_BUILDERS=" ".join(self.pair)), \
