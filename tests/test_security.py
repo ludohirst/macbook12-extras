@@ -129,6 +129,7 @@ class SecurityPolicy(unittest.TestCase):
         path = Path(".github/workflows/dependabot-merge.yml")
         workflow = yaml.load(path.read_text(), Loader=yaml.BaseLoader)
         self.assertEqual(set(workflow["on"]), {"schedule", "workflow_dispatch"})
+        self.assertFalse(workflow["on"]["workflow_dispatch"])
         job = workflow["jobs"]["merge"]
         self.assertEqual(job["if"], "github.repository == 'ludohirst/macbook12-extras' && github.ref == 'refs/heads/main'")
         self.assertEqual(job["environment"], "upstream-driver")
@@ -136,10 +137,13 @@ class SecurityPolicy(unittest.TestCase):
         self.assertEqual(checkout["with"], {"persist-credentials": "false"})
         self.assertEqual(plan["env"], {"GH_TOKEN": "${{ github.token }}"})
         self.assertIn("scripts/upstream/dependabot.py", plan["run"])
-        self.assertEqual(app["with"]["permission-workflows"], (
-            "${{ (inputs.verify_workflows || (github.event_name == 'schedule' && "
-            "steps.plan.outputs.kind == 'github_actions')) && 'write' || '' }}"
-        ))
+        self.assertTrue(app["uses"].startswith("actions/create-github-app-token@"))
+        self.assertEqual(app["with"], {
+            "client-id": "${{ vars.UPSTREAM_APP_CLIENT_ID }}",
+            "private-key": "${{ secrets.UPSTREAM_APP_PRIVATE_KEY }}",
+            "permission-contents": "write", "permission-pull-requests": "write",
+        })
+        self.assertEqual(merge["env"]["GH_TOKEN"], "${{ steps.app.outputs.token }}")
         self.assertIn('if [[ $GITHUB_EVENT_NAME == schedule ]]; then', merge["run"])
         self.assertIn('auto-merge.sh dependabot "$NUMBER" "$SHA"', merge["run"])
         self.assertIn('auto-merge.sh verify', merge["run"])

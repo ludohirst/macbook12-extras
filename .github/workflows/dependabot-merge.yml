@@ -4,11 +4,6 @@ on:
   schedule:
     - cron: '23 */3 * * *'
   workflow_dispatch:
-    inputs:
-      verify_workflows:
-        description: Check the App's Workflows write permission without merging
-        type: boolean
-        default: false
 
 permissions:
   contents: read
@@ -45,9 +40,6 @@ jobs:
           private-key: ${{ secrets.UPSTREAM_APP_PRIVATE_KEY }}
           permission-contents: write
           permission-pull-requests: write
-          permission-workflows: >-
-            ${{ (inputs.verify_workflows || (github.event_name == 'schedule' &&
-            steps.plan.outputs.kind == 'github_actions')) && 'write' || '' }}
       - name: Verify the installation and merge only on schedule
         if: github.event_name == 'workflow_dispatch' || steps.plan.outputs.number != ''
         shell: bash

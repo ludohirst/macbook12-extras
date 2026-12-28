@@ -45,8 +45,15 @@ if [[ $driver == dependabot ]]; then
         echo "PR #$number changed or isn't ready to merge."
         exit 0
     fi
-    gh api --method PUT "repos/$repo/pulls/$number/merge" -f sha="$sha" -f merge_method=squash |
-        jq -e '.merged == true' >/dev/null
+    if ! result=$(gh api --method PUT "repos/$repo/pulls/$number/merge" -f sha="$sha" -f merge_method=squash); then
+        if jq -e '.head.ref | startswith("dependabot/github_actions/")' <<< "$pr" >/dev/null &&
+            jq -e '.message | test("without .?workflows?.? permission"; "i")' <<< "$result" >/dev/null; then
+            echo "::warning::GitHub requires workflow write access for PR #$number. Left open for manual review."
+            exit 0
+        fi
+        exit 1
+    fi
+    jq -e '.merged == true' <<< "$result" >/dev/null
     echo "Merged verified Dependabot PR #$number at $sha."
     exit 0
 fi

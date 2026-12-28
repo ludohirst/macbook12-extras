@@ -30,7 +30,7 @@ class DependabotUpdates(unittest.TestCase):
                 patch.object(bot, "candidate", return_value="docker"), \
                 patch("sys.stdout", new_callable=io.StringIO) as outputs, patch("sys.stderr", io.StringIO()):
             bot.main()
-            self.assertEqual(outputs.getvalue(), "kind=docker\nnumber=3\nsha=" + "3" * 40 + "\n")
+            self.assertEqual(outputs.getvalue(), "number=3\nsha=" + "3" * 40 + "\n")
             os.environ["GITHUB_REF"] = "refs/heads/other"
             with self.assertRaises(SystemExit):
                 bot.main()
