@@ -26,7 +26,8 @@ MAX_AGE = dt.timedelta(days=7)
 ARCHIVE_DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
 SHARED = (
     "scripts/build", "scripts/ci/packages.py", "scripts/ci/artifacts.py", "scripts/ci/setup-runner.sh",
-    "containers/fedora45", "containers/packit", ":(exclude)containers/packit/grype.yaml", WORKFLOW,
+    "containers/fedora45", "containers/packit", "containers/mock", "scripts/ci/builders.py",
+    ":(exclude)containers/packit/grype.yaml", WORKFLOW,
 )
 DRIVER_ONLY = {"scripts/build/" + name for name in (
     "verify-module-signature.py", "kernel-cache.sh", "select-test-kernels.sh", "target.sh"
@@ -78,7 +79,8 @@ def inputs(root, target):
            for job in config.get("jobs", [])):
         config.pop("jobs", None)
     config["packages"] = {package: config["packages"][package]}
-    return {"package": target, "packit": config, "kernels": kernels, "files": files}
+    return {"package": target, "packit": config, "kernels": kernels, "files": files,
+            "builders": os.environ.get("RPM_BUILDERS", "").split()}
 
 
 def fingerprint(data):

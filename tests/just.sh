@@ -66,12 +66,25 @@ fi
 SH
 chmod +x engine
 export CONTAINER_ENGINE="$work/engine" GITHUB_SHA=test
+unset GITHUB_ACTIONS RPM_BUILDERS
 just test profiles
 test "$(wc -l < calls)" -eq 4
-grep -q '^build ' calls
+grep -qx 'build --pull --tag macbook12-mock containers/mock' calls
+grep -qx 'build --pull --tag macbook12-packit containers/packit' calls
 grep -q '^run --rm --network none .*--cap-drop ALL .*macbook12-packit /project/scripts/build/packit.sh' calls
-grep -q 'run-build.sh test' calls
+grep -q 'macbook12-mock /project/scripts/build/run-build.sh test' calls
 if grep -Eq 'kernel-cache|/targets|select-test-kernels' calls; then exit 1; fi
+
+: > calls
+packit=ghcr.io/ludohirst/macbook12-extras/packit@sha256:$(printf 'a%.0s' {1..64})
+mock=ghcr.io/ludohirst/macbook12-extras/mock@sha256:$(printf 'b%.0s' {1..64})
+RPM_BUILDERS="$packit $mock" just test profiles
+grep -Fq "$packit /project/scripts/build/packit.sh" calls
+grep -Fq "$mock /project/scripts/build/run-build.sh test" calls
+if grep -Eq '^build .*containers/(packit|mock)' calls; then exit 1; fi
+: > calls
+if RPM_BUILDERS="$packit mock:latest" just test profiles 2>/dev/null; then exit 1; fi
+test ! -s calls
 
 # New packages should join the integration test automatically.
 cat >> .packit.yaml <<'YAML'

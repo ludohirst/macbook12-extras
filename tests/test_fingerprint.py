@@ -91,7 +91,8 @@ jobs:
         for name in ("packages/audio/src/sources.lock", "tests/audio/install.sh",
                      "packages/audio/audio-kmod.spec", "scripts/build/kernel-cache.sh",
                      "scripts/ci/packages.py", "scripts/ci/artifacts.py", "scripts/ci/setup-runner.sh",
-                     "containers/fedora45/Dockerfile", "containers/packit/Dockerfile"):
+                     "containers/fedora45/Dockerfile", "containers/packit/Dockerfile",
+                     "containers/mock/Dockerfile", "scripts/ci/builders.py"):
             with self.subTest(name=name):
                 path = self.root / name
                 path.parent.mkdir(exist_ok=True, parents=True)
@@ -101,6 +102,13 @@ jobs:
                 self.assertNotEqual(before, after)
                 path.chmod(0o755)
                 self.assertNotEqual(after, self.digest())
+
+    def test_builder_refresh_invalidates_verified_rpms(self):
+        with patch.dict("os.environ", RPM_BUILDERS="packit-pin mock-pin"):
+            before = self.digest()
+        self.assertNotEqual(before, self.original)
+        with patch.dict("os.environ", RPM_BUILDERS="packit-pin new-mock-pin"):
+            self.assertNotEqual(before, self.digest())
 
     def test_driver_source_preparation(self):
         for script, affected in (("scripts/ci/driver-sources.sh", (0, 1)),
