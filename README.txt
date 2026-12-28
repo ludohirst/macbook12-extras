@@ -1,6 +1,30 @@
 fedora 45 rpms for the macbook10,1
 
-leifliddy's audio driver and the BCM4350 eduroam fix packaged as akmods
-separate tweaks for nvme power management, wifi after sleep and facetime hd startup
+enable the testing copr
 
-test builds are in github actions
+sudo dnf install dnf5-plugins
+sudo dnf copr enable ludohirst/macbook12-extras-testing
+
+install whichever fixes you need
+
+leifliddy's cs420x audio driver
+sudo dnf install akmod-macbook12-audio
+
+eduroam fix for the BCM4350
+sudo dnf install akmod-macbook12-wifi
+
+disable d3cold on the apple ssd
+sudo dnf install macbook12-nvme
+
+reset wifi on suspend and resume
+sudo dnf install macbook12-wifi-suspend
+
+keep facetime hd out of the initramfs (driver and firmware needed separately)
+sudo dnf install macbook12-camera-config
+
+if you installed either akmod, wait for it to finish building
+
+for the wifi akmod or camera config, rebuild the initramfs
+sudo dracut --force --kver "$(uname -r)"
+
+then reboot
