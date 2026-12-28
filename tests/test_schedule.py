@@ -101,6 +101,21 @@ class ScheduledChecks(unittest.TestCase):
         self.items.append(self.items[0] | {"name": "unexpected"})
         self.assertFalse(self.check())
 
+    def test_receipt_includes_only_the_pinned_retired_tweaks_build(self):
+        self.enterContext(patch("sys.stderr", new_callable=io.StringIO))
+        final = {"id": 11606047, "state": "succeeded", "chroots": ["fedora-45-x86_64"]}
+        builds = {"latest": final, "latest_succeeded": final}
+        self.items.append({"name": "macbook12-tweaks", "builds": builds})
+        migrated = receipt(self.root, self.env["GITHUB_SHA"], fingerprint(self.selected))
+        self.assertRegex(migrated, r"^signed-install-[a-f0-9]{64}$")
+        self.assertNotEqual(migrated, self.name)
+        self.name = self.artifact["name"] = migrated
+        self.assertTrue(self.check())
+        with patch.dict(final, id=11606048):
+            self.assertEqual(receipt(self.root, self.env["GITHUB_SHA"], fingerprint(self.selected)), "")
+        self.items.pop(-2)
+        self.assertEqual(receipt(self.root, self.env["GITHUB_SHA"], fingerprint(self.selected)), "")
+
     def test_uncertain_copr_status_requires_verification(self):
         errors = self.enterContext(patch("sys.stderr", new_callable=io.StringIO))
         builds = self.items[0]["builds"]

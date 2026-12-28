@@ -21,6 +21,26 @@ def validate_project(settings, project, chroot):
     return repo
 
 
+TWEAKS_REPLACEMENTS = {
+    "macbook12-" + name for name in ("nvme", "camera-config", "cpu-resume", "efi-resume", "wifi-suspend")
+}
+
+
+def check_packages(project, chroot, packages, planned):
+    if packages.keys() == planned.keys():
+        return False
+
+    # COPR keeps the original source package after its five binaries move to separate specs.
+    if ((project, chroot) == ("ludohirst/macbook12-extras-testing", "fedora-45-x86_64")
+            and packages.keys() == planned.keys() | {"macbook12-tweaks"}
+            and all(planned.get(name) == ("noarch", (name,)) for name in TWEAKS_REPLACEMENTS)):
+        builds = packages["macbook12-tweaks"]["builds"]
+        if all(b and type(b["id"]) is int and b["id"] == 11606047 and b["state"] == "succeeded"
+               and b["chroots"] == [chroot] for b in (builds["latest"], builds["latest_succeeded"])):
+            return True
+    raise ValueError("COPR must contain exactly the planned packages")
+
+
 def get(url, **kwargs):
     import requests
 
@@ -101,11 +121,22 @@ class IncompleteRepository(ValueError):
     """A finished build may not yet be visible in Pulp."""
 
 
-def check_inventory(sources, public, staged):
+# Only already-published source RPMs may survive the split. Staging still has to match public.
+TWEAKS_HISTORY = {
+    ("0", "1.2", "5.fc45"): "370e061220448d06e4c04926b68e172e2ee7ac96ca2b804b4c12c93d8e876c87",
+    ("0", "1.2", "6.fc45"): "72ae5b70fcac941ced13864cce5375dbc5ee01640bcfffeb9d0552a56eef048b",
+    ("0", "1.3", "1.fc45"): "94e32fb990ecf66dfe50cf73050ae561aeb2598f67f42eddc5abd2b558299556",
+    ("0", "1.4", "1.fc45"): "283081555d2d6767fc886da2af01b0112bc9ed0f51907702bdc28663647ddd6a",
+}
+
+
+def check_inventory(sources, public, staged, *, split_tweaks=False):
     import rpm
 
     expected = {(name, arch): evr for source in sources for name, arch, evr in source.rpms()}
-    for name, arch, evr in public:
+    for (name, arch, evr), digest in public.items():
+        if split_tweaks and (name, arch) == ("macbook12-tweaks", "src") and TWEAKS_HISTORY.get(evr) == digest:
+            continue
         target = expected.get((name, arch))
         if not target or rpm.labelCompare(evr, target) > 0:
             raise ValueError(f"Unexpected package or downgrade: {name} {arch} {evr}")

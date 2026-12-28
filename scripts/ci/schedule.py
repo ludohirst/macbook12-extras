@@ -10,7 +10,7 @@ import sys
 from urllib.parse import urlencode
 from urllib.request import urlopen
 
-from scripts.ci.copr_repo import validate_project
+from scripts.ci.copr_repo import check_packages, validate_project
 from scripts.ci.packages import discover, publication
 
 API = "https://copr.fedorainfracloud.org/api_3"
@@ -34,14 +34,15 @@ def repository_state(job):
     settings = json.loads(read(f"{API}/project/?{query}"))
     repo = validate_project(settings, job["project"], job["chroot"])
     result = json.loads(read(f"{API}/package/list?{query}&with_latest_build=true&with_latest_succeeded_build=true"))
-    builds = {p["name"]: p["builds"] for p in result["items"]}
-    if len(builds) != len(result["items"]) or builds.keys() != {p["source"] for p in job["packages"].values()}:
-        raise ValueError("Unexpected COPR package inventory")
+    packages = {p["name"]: p for p in result["items"]}
+    if len(packages) != len(result["items"]):
+        raise ValueError("Duplicate COPR packages")
+    planned = {p["source"]: (p["arch"], tuple(p["install"])) for p in job["packages"].values()}
+    check_packages(job["project"], job["chroot"], packages, planned)
     versions = {}
-    for package in job["packages"].values():
-        name = package["source"]
-        latest = builds[name]["latest"]
-        successful = builds[name]["latest_succeeded"]
+    for name, package in packages.items():
+        latest = package["builds"]["latest"]
+        successful = package["builds"]["latest_succeeded"]
         if (type(latest["id"]) is not int or latest["id"] <= 0 or latest["id"] != successful["id"]
                 or any(b["state"] != "succeeded" or job["chroot"] not in b["chroots"] for b in (latest, successful))):
             raise ValueError("COPR build needs attention")
