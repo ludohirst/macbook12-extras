@@ -32,14 +32,29 @@ class VerifyCoprTest(unittest.TestCase):
         )
         self.available = self.root / "available"
         self.available.write_text(self.installed.read_text())
+        self.baseline = self.root / "baseline"
         for name, body in {
             "sleep": ":",
-            "rpm": 'if [[ $1 == -qp ]]; then cat "${!#}"; else cat "$fixture/installed"; fi',
+            "rpm": """
+if [[ $1 == -qp ]]; then
+    cat "${!#}"
+elif [[ -e $fixture/baseline && ! -e $fixture/upgraded ]]; then
+    cat "$fixture/baseline"
+else
+    cat "$fixture/installed"
+fi""",
             "dnf": """
 echo "$*" >> "$fixture/commands"
 if [[ $* == *repoquery* ]]; then
     if [[ ! -e $fixture/retry ]]; then touch "$fixture/retry"; exit 1; fi
-    cat "$fixture/available"
+    if [[ -e $fixture/baseline && $* == *--repo=copr:* ]]; then
+        cat "$fixture/baseline"
+    else
+        cat "$fixture/available"
+    fi
+elif [[ $* == *--from-repo=copr-stage* ]]; then
+    if [[ -e $fixture/bad-signature ]]; then exit 1; fi
+    if [[ $* == *" upgrade "* ]]; then touch "$fixture/upgraded"; fi
 fi""",
         }.items():
             tool = self.root / name
@@ -52,9 +67,9 @@ fi""",
         digest = hashlib.sha256(srpm.read_bytes()).hexdigest()
         return f"{ident} {base}-kmod {srpm.name} {digest} x86_64 akmod-{base} {base} kmod-{base}\n"
 
-    def verify(self):
+    def verify(self, *args):
         return subprocess.run(
-            ["scripts/ci/verify-copr.sh", "owner/project", "fedora-45-x86_64", self.root],
+            ["scripts/ci/verify-copr.sh", "owner/project", "fedora-45-x86_64", self.root, *args],
             text=True, capture_output=True, timeout=10,
             env={"PATH": f"{self.root}:{os.environ['PATH']}", "fixture": str(self.root)},
         )
@@ -72,6 +87,62 @@ fi""",
         self.assertNotIn("--nogpgcheck", install)
         for nevra in self.installed.read_text().splitlines():
             self.assertIn(nevra, install)
+
+    def test_candidate_is_an_independent_signed_install(self):
+        run = self.verify("candidate")
+        self.assertEqual(run.returncode, 0, run.stderr)
+        calls = self.commands.read_text()
+        self.assertNotIn("copr enable", calls)
+        url = "https://download.copr.fedorainfracloud.org/results/owner/project"
+        for line in calls.splitlines():
+            self.assertIn(f"--repofrompath=copr-stage,{url}/fedora-45-x86_64-devel/", line)
+            self.assertIn(f"--setopt=copr-stage.gpgkey={url}/pubkey.gpg", line)
+            self.assertIn("--setopt=copr-stage.pkg_gpgcheck=1", line)
+            self.assertNotIn("--nogpgcheck", line)
+        self.assertIn("--refresh", calls)
+        self.assertIn("--repo=copr-stage repoquery", calls)
+        install, = [line for line in calls.splitlines() if " install " in line]
+        self.assertIn("--from-repo=copr-stage", install)
+        for nevra in self.installed.read_text().splitlines():
+            self.assertIn(nevra, install)
+
+    def test_upgrade_checks_public_install_then_exact_candidate(self):
+        self.baseline.write_text(self.installed.read_text().replace("6.fc45", "5.fc45"))
+        run = self.verify("upgrade")
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertIn("wifi-0:1.0-5.fc45", run.stdout)
+        self.assertIn("wifi-0:1.0-6.fc45", run.stdout)
+        install, upgrade = [line for line in self.commands.read_text().splitlines() if "--from-repo" in line]
+        self.assertIn("install --from-repo=copr:copr.fedorainfracloud.org:owner:project", install)
+        self.assertIn(".pkg_gpgcheck=1", install)
+        self.assertIn("--disable-repo=copr:copr.fedorainfracloud.org:owner:project", upgrade)
+        self.assertIn("upgrade --no-allow-downgrade --from-repo=copr-stage", upgrade)
+        self.assertIn("copr-stage.pkg_gpgcheck=1", upgrade)
+        for nevra in self.installed.read_text().splitlines():
+            self.assertIn(nevra, upgrade)
+
+    def test_incomplete_baseline_stops_before_upgrade(self):
+        self.baseline.write_text(self.installed.read_text().splitlines()[0] + "\n")
+        self.assertNotEqual(self.verify("upgrade").returncode, 0)
+        self.assertNotIn("copr-stage", self.commands.read_text())
+
+    def test_upgrade_leaving_newer_installed_packages_fails(self):
+        self.baseline.write_text(self.available.read_text().replace("6.fc45", "7.fc45"))
+        self.installed.write_text(self.baseline.read_text())
+        self.assertNotEqual(self.verify("upgrade").returncode, 0)
+
+    def test_candidate_rejects_failed_transaction_or_stale_metadata(self):
+        (self.root / "bad-signature").touch()
+        self.assertNotEqual(self.verify("candidate").returncode, 0)
+        self.assertIn("--from-repo=copr-stage", self.commands.read_text())
+        self.commands.unlink()
+        self.available.write_text(self.available.read_text().replace("6.fc45", "5.fc45"))
+        self.assertNotEqual(self.verify("candidate").returncode, 0)
+        self.assertNotIn("--from-repo", self.commands.read_text())
+
+    def test_unknown_mode_is_rejected_before_dnf(self):
+        self.assertNotEqual(self.verify("unknown").returncode, 0)
+        self.assertFalse(self.commands.exists())
 
     def test_only_selected_driver_with_unrelated_id(self):
         self.plan.write_text(self.driver("camera", "facetimehd", "2.0-1.fc45"))

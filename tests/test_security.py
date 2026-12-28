@@ -73,11 +73,27 @@ class SecurityPolicy(unittest.TestCase):
             "(github.event_name == 'push' || github.event_name == 'schedule')"
         ))
         self.assertEqual(publish["concurrency"]["cancel-in-progress"], "false")
-        submit, = [s for s in publish["steps"] if "COPR_CONFIG" in s.get("env", {})]
+        submit, promote = [s for s in publish["steps"] if "COPR_CONFIG" in s.get("env", {})]
         self.assertLess(publish["steps"].index(stage), publish["steps"].index(submit))
         self.assertEqual(submit["if"], "steps.compare.outputs.upload != ''")
         self.assertEqual(submit["env"]["COPR_CONFIG"], "${{ secrets.COPR_PUBLISH_CONFIG }}")
         self.assertIn("scripts/ci/run-copr.sh submit", submit["run"])
+        self.assertEqual(promote["env"]["COPR_CONFIG"], submit["env"]["COPR_CONFIG"])
+        self.assertEqual(promote["if"], "steps.staged.outputs.promote == 'true'")
+        self.assertIn('scripts/ci/run-copr.sh promote "$BASELINE" "$SNAPSHOT"', promote["run"])
+        steps = publish["steps"]
+        inspect, install, upgrade, head = steps[steps.index(submit)+1:steps.index(promote)]
+        self.assertIn("run-copr.sh inspect", inspect["run"])
+        self.assertEqual(install["if"], promote["if"])
+        self.assertIn("verify candidate", install["run"])
+        self.assertEqual(upgrade["if"], "steps.staged.outputs.upgrade == 'true'")
+        self.assertIn("verify upgrade", upgrade["run"])
+        self.assertEqual(head["if"], promote["if"])
+        self.assertIn('commits/main" --jq .sha)" = "$GITHUB_SHA"', head["run"])
+        for gate in (inspect, install, upgrade, head):
+            self.assertNotIn("continue-on-error", gate)
+        public = steps[steps.index(promote)+1]["run"]
+        self.assertLess(public.index('confirm "$SNAPSHOT"'), public.index("verify public"))
 
     def test_upstream_app(self):
         path = Path(".github/workflows/upstream-pr.yml")
@@ -140,7 +156,7 @@ class SecurityPolicy(unittest.TestCase):
                     events.add("workflow_call")
                 self.assertLessEqual(set(workflow["on"]), events)
                 references = re.findall(r"(?i)\bsecrets\s*[.\[]", content)
-                self.assertEqual(len(references), int(path.name in privileged))
+                self.assertEqual(len(references), 2 if path.name == "fedora45.yml" else int(path.name in privileged))
                 calls = {}
                 if path.name == "upstream-refresh.yml":
                     self.assertEqual(workflow["on"], {"push": {"branches": ["main"]}})
