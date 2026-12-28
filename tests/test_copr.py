@@ -188,7 +188,10 @@ class CoprTest(unittest.TestCase):
                     patch("sys.stdin", io.StringIO(raw)), patch("sys.stdout", io.StringIO()) as output:
                 copr.main(PROJECT, CHROOT, "auth")
                 self.assertIn("credential verified", output.getvalue())
-                self.assertEqual("::warning::" in output.getvalue(), days == 21)
+                self.assertEqual("::warning::" in output.getvalue(), days != 30)
+                self.assertEqual("expiry unknown" in output.getvalue(), days is None)
+                self.assertEqual("renewal due" in output.getvalue(), days == 21)
+                self.assertEqual("::notice::COPR token valid" in output.getvalue(), days == 30)
         self.assertEqual(http.get.call_count, 3)
         self.build.assert_not_called()
 
