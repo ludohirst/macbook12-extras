@@ -14,7 +14,7 @@ from tempfile import TemporaryDirectory
 from zipfile import ZipFile
 
 from scripts.ci.artifacts import artifact_files, manifest
-from scripts.ci.fingerprint import ARCHIVE_DIGEST, api, artifact_name, fresh, inputs
+from scripts.ci.fingerprint import ARCHIVE_DIGEST, api, artifact_name, fingerprint, fresh, inputs
 from scripts.ci.packages import discover, publication
 
 MAX_ARCHIVE_BYTES = 128 * 1024 * 1024
@@ -98,6 +98,7 @@ def collect(root, output, env, *, publish=False):
         if choice["name"] != artifact_name(expected):
             raise ValueError(f"Build plan has stale inputs for {name}")
         item, commit = resolve(base, choice, env)
+        choice.update(id=item["id"], digest=item["digest"], commit=commit)
         output.mkdir(parents=True, exist_ok=True)
         with TemporaryDirectory(dir=output) as temporary:
             directory = Path(temporary) / name
@@ -122,6 +123,7 @@ def collect(root, output, env, *, publish=False):
         with open(env["GITHUB_ENV"], "a") as settings:
             print(f'PROJECT={job["project"]}', file=settings)
             print(f'CHROOT={job["chroot"]}', file=settings)
+            print(f'VERIFIED_INPUTS={fingerprint(selected)}', file=settings)
     elif env.get("GITHUB_OUTPUT"):
         with open(env["GITHUB_OUTPUT"], "a") as step:
             print("srpms=" + json.dumps(digests, separators=(",", ":")), file=step)

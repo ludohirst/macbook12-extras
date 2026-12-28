@@ -11,7 +11,7 @@ from unittest.mock import patch
 from zipfile import ZipFile, ZipInfo
 
 from scripts.ci.artifacts import artifact_files, record
-from scripts.ci.fingerprint import artifact_name
+from scripts.ci.fingerprint import artifact_name, fingerprint
 from scripts.ci.integration_inputs import collect, stage_sources
 
 
@@ -59,6 +59,7 @@ class IntegrationInputsTest(unittest.TestCase):
             for path, data in files.items():
                 zipfile.writestr(path, data)
         digest = "sha256:" + hashlib.sha256(blob.getvalue()).hexdigest()
+        self.archive_digest = digest
         item = self.item | {"digest": digest, "size_in_bytes": len(blob.getvalue())} | (metadata or {})
         choice = {"name": self.item["name"], "run": 42 if fresh else 41}
         if fresh:
@@ -102,7 +103,10 @@ class IntegrationInputsTest(unittest.TestCase):
         self.assertEqual((target / "fix-1-2.fc45.src.rpm").read_bytes(), self.payload[self.srpm])
         self.assertEqual((target / "plan").read_text(),
                          f"fix fix fix-1-2.fc45.src.rpm {self.source_digest} noarch fix\n")
-        self.assertEqual(settings.read_text(), "PROJECT=owner/testing\nCHROOT=fedora-45-x86_64\n")
+        chosen = json.loads(self.env["SELECTED_RPMS"])
+        chosen["fix"].update(commit=self.env["GITHUB_SHA"], id=123, digest=self.archive_digest)
+        self.assertEqual(settings.read_text(), "PROJECT=owner/testing\nCHROOT=fedora-45-x86_64\n"
+                         f"VERIFIED_INPUTS={fingerprint(chosen)}\n")
 
     def test_publication_stages_only_selected_verified_drivers(self):
         target = self.root / "dist/publish"

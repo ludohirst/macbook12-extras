@@ -51,7 +51,7 @@ if ! verify "$cache" >/dev/null 2>&1; then
     temp=$(mktemp -d "$cache/new.XXXXXXXX")
     trap 'rm -rf -- "$temp"' EXIT
 fi
-if [[ $1 == preview-wifi ]]; then scripts/build/fedora45.sh image; fi
+if [[ $1 == preview-wifi && -z ${2:-} ]]; then scripts/build/fedora45.sh image; fi
 if [[ -n $temp || $1 == preview-wifi ]]; then
     build_image >&2
 fi
@@ -68,6 +68,11 @@ if [[ $1 != preview-wifi ]]; then
     exit 0
 fi
 
+target=${2:-}
+if [[ -z $target ]]; then
+    targets=$("${run[@]}" macbook12-source-check /scripts/build/select-test-kernels.sh --stable)
+    target=$(tail -n 1 <<< "$targets")
+fi
 archive=$cache/brcmfmac.tar.xz
 audio_sources=$(scripts/ci/driver-sources.sh audio)
 mapfile -t audio_files <<< "$audio_sources"
@@ -77,10 +82,8 @@ echo "Fedora source preview in $out"
 result=0
 "${run[@]}" -v "$archive:/baseline.tar.xz:ro,z" -v "$out:/preview:rw,z" \
     -v "${audio_files[1]}:/linux-hda.tar.xz:ro,z" -v "$PWD/packages/audio/src:/packages/audio/src:ro,z" \
-    macbook12-source-check bash -euo pipefail -c '
-        targets=$(/scripts/build/select-test-kernels.sh --stable)
-        /scripts/upstream/wifi.sh preview "$(tail -n 1 <<< "$targets")" /preview /baseline.tar.xz /linux-hda.tar.xz
-    ' || result=$?
+    macbook12-source-check /scripts/upstream/wifi.sh preview "$target" /preview /baseline.tar.xz /linux-hda.tar.xz \
+    || result=$?
 if [[ $result == 2 && -s $out/report.md ]]; then
     if [[ -n ${GITHUB_OUTPUT:-} ]]; then echo 'changed=true' >> "$GITHUB_OUTPUT"; fi
     echo '::warning::Wi-Fi sources or patches need review. See the source preview artifact.'

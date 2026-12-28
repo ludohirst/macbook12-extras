@@ -21,10 +21,12 @@ class PullRequestChecks(unittest.TestCase):
         cancelled, verify = check["steps"]
         self.assertEqual((cancelled["if"], cancelled["run"]), ("cancelled()", "exit 1"))
 
-        def passes(**changes):
+        def passes(event="pull_request", **changes):
             env = dict(SECURITY="success", PLAN="success", SCAN_REQUIRED="true", SCAN="success",
-                       QUICK="false", MATRIX='[{"id":"audio"}]', PACKAGES="success", INTEGRATION="success")
+                       QUICK="false", VERIFIED="false", MATRIX='[{"id":"audio"}]', PACKAGES="success",
+                       INTEGRATION="success")
             self.assertEqual(env.keys(), verify["env"].keys())
+            env["GITHUB_EVENT_NAME"] = event
             result = subprocess.run(["bash", "-eo", "pipefail", "-c", verify["run"]], env=env | changes)
             return result.returncode == 0
 
@@ -41,6 +43,13 @@ class PullRequestChecks(unittest.TestCase):
         skipped = dict(MATRIX="", PACKAGES="skipped", INTEGRATION="skipped", SCAN_REQUIRED="false", SCAN="skipped")
         self.assertFalse(passes(**skipped))
         self.assertTrue(passes(QUICK="true", **skipped))
+        daily = skipped | {"MATRIX": "[]", "VERIFIED": "true"}
+        self.assertTrue(passes("schedule", **daily))
+        for event in ("pull_request", "push", "workflow_dispatch"):
+            self.assertFalse(passes(event, **daily))
+        self.assertFalse(passes("schedule", **(daily | {"VERIFIED": "false"})))
+        self.assertFalse(passes("schedule", **(daily | {"MATRIX": '[{"id":"audio"}]'})))
+        self.assertFalse(passes("schedule", **(daily | {"SECURITY": "failure"})))
 
     def test_scan_on_full_pull_request_diff(self):
         with tempfile.TemporaryDirectory() as tmp:

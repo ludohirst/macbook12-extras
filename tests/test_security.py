@@ -144,8 +144,13 @@ class SecurityPolicy(unittest.TestCase):
     def test_daily_stable_kernel_check(self):
         path = Path(".github/workflows/fedora45.yml")
         workflow = yaml.load(path.read_text(), Loader=yaml.BaseLoader)
-        self.assertRegex(workflow["on"]["schedule"][0]["cron"], r"^\d+ \d+ \* \* \*$")
-        targets, = [s for s in workflow["jobs"]["plan"]["steps"] if s.get("id") == "targets"]
+        daily, weekly = workflow["on"]["schedule"]
+        self.assertEqual(daily["cron"], "47 7 * * 1-6")
+        self.assertEqual(weekly["cron"], "47 7 * * 0")
+        steps = workflow["jobs"]["plan"]["steps"]
+        schedule, = [s for s in steps if s.get("id") == "schedule"]
+        self.assertIn(f"github.event.schedule == '{weekly['cron']}'", schedule["env"]["FORCE_BUILD"])
+        targets, = [s for s in steps if s.get("id") == "targets"]
         self.assertIn("|| 'stable'", targets["env"]["CHANNEL"])
 
     def test_scanned_images_are_pinned_and_monitored(self):

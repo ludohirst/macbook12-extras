@@ -14,6 +14,7 @@ import subprocess
 import yaml
 
 from scripts.ci.packages import discover, packit_config
+from scripts.ci.schedule import receipt
 
 WORKFLOW = ".github/workflows/fedora45.yml"
 TRUSTED_EVENTS = {"push", "workflow_dispatch", "schedule"}
@@ -173,13 +174,15 @@ def previous_build(package, name, env, now, get):
         match = matches.get(run["id"])
         if run["status"] != "completed":
             return None, "newer build did not complete successfully"
-        if run["conclusion"] == "failure" and run["event"] in ("push", "schedule"):
+        if package is not None and run["conclusion"] == "failure" and run["event"] in ("push", "schedule"):
             jobs = get(f'{base}/runs/{run["id"]}/jobs?filter=all&per_page=100')
             if not only_publish_failed(run, jobs, package if match else None):
                 return None, "newer build verification did not succeed"
         elif run["conclusion"] != "success":
             return None, "newer build did not complete successfully"
         if match and match["commit"] == run["head_sha"]:
+            if package is None and (run["event"] not in ("push", "schedule") or run["head_sha"] != env["GITHUB_SHA"]):
+                return None, "signed install is for another revision or event"
             if run["conclusion"] == "failure":
                 return match, "verification passed before COPR publication failed"
             return match, "same inputs and verified RPMs"
@@ -243,6 +246,21 @@ def build_plan(root, env):
     return matrix, selected
 
 
+def daily_verified(root, env, matrix, selected):
+    if (env["GITHUB_EVENT_NAME"] != "schedule" or env["GITHUB_REF"] != "refs/heads/main"
+            or env["GITHUB_RUN_ATTEMPT"] != "1" or env.get("FORCE_BUILD") == "true" or matrix or not selected):
+        return False
+    name = receipt(root, env["GITHUB_SHA"], fingerprint(selected))
+    if not name:
+        return False
+    # A receipt requires a successful publication, even when the RPMs themselves are reusable.
+    previous, _ = plan(None, name, env)
+    if not previous:
+        return False
+    print(f'- COPR and the tested RPMs match the signed installation in run {previous["run"]}.')
+    return True
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("package", nargs="?")
@@ -267,7 +285,9 @@ def main():
         print(fingerprint(data))
     else:
         matrix, selected = build_plan(root, os.environ)
+        verified = daily_verified(root, os.environ, matrix, selected)
         with open(os.environ["GITHUB_OUTPUT"], "a") as output:
+            print("verified=" + str(verified).lower(), file=output)
             print("matrix=" + json.dumps(matrix), file=output)
             print("selected=" + json.dumps(selected), file=output)
             drivers = any(p["type"] == "akmod" for p in matrix)

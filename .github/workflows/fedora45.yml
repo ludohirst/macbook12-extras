@@ -5,7 +5,8 @@ on:
   push:
     branches: [main]
   schedule:
-    - cron: "47 7 * * *"
+    - cron: "47 7 * * 1-6"
+    - cron: "47 7 * * 0"
   workflow_dispatch:
     inputs:
       testing:
@@ -52,6 +53,7 @@ jobs:
       actions: read
     outputs:
       quick: ${{ steps.check.outputs.quick }}
+      verified: ${{ github.event_name == 'schedule' && steps.schedule.outputs.verified == 'true' }}
       scan: ${{ steps.check.outputs.scan }}
       kernels: ${{ steps.targets.outputs.kernels }}
       cache-key: ${{ steps.targets.outputs.key }}
@@ -100,7 +102,7 @@ jobs:
         if: steps.check.outputs.quick != 'true'
         shell: bash
         env:
-          FORCE_BUILD: ${{ github.event_name == 'workflow_dispatch' && inputs.force }}
+          FORCE_BUILD: ${{ github.event.schedule == '47 7 * * 0' || (github.event_name == 'workflow_dispatch' && inputs.force) }}
           GH_TOKEN: ${{ github.token }}
         run: python3 -m scripts.ci.fingerprint | tee -a "$GITHUB_STEP_SUMMARY"
 
@@ -247,7 +249,7 @@ jobs:
       srpms: ${{ steps.collect.outputs.srpms }}
     if: >-
       !cancelled() && needs.security.result == 'success' && needs.plan.result == 'success' &&
-      needs.plan.outputs.selected != '' &&
+      needs.plan.outputs.selected != '' && needs.plan.outputs.verified != 'true' &&
       (needs.packages.result == 'success' || needs.plan.outputs.matrix == '[]')
     permissions:
       contents: read
@@ -295,6 +297,7 @@ jobs:
           SECURITY: ${{ needs.security.result }}
           PLAN: ${{ needs.plan.result }}
           QUICK: ${{ needs.plan.outputs.quick }}
+          VERIFIED: ${{ needs.plan.outputs.verified }}
           SCAN_REQUIRED: ${{ needs.plan.outputs.scan }}
           SCAN: ${{ needs.scan.result }}
           MATRIX: ${{ needs.plan.outputs.matrix }}
@@ -305,6 +308,8 @@ jobs:
           [[ $SCAN_REQUIRED:$SCAN == true:success || $SCAN_REQUIRED:$SCAN == false:skipped ]]
           if [[ $QUICK == true ]]; then
             [[ -z $MATRIX && $PACKAGES == skipped && $INTEGRATION == skipped ]]
+          elif [[ $GITHUB_EVENT_NAME == schedule && $VERIFIED == true ]]; then
+            [[ $QUICK == false && $MATRIX == '[]' && $PACKAGES == skipped && $INTEGRATION == skipped ]]
           else
             [[ $QUICK == false && -n $MATRIX && $INTEGRATION == success ]]
             if [[ $MATRIX == '[]' ]]; then
@@ -367,8 +372,22 @@ jobs:
         run: |
           printf '%s\n' "$COPR_CONFIG" | scripts/ci/run-copr.sh submit "$UPLOAD"
       - name: Install signed packages from the testing repository
+        id: signed
         run: |
+          before=$(python3 -m scripts.ci.schedule)
           docker run --rm -v "$PWD/dist/publish:/sources:ro" \
             -v "$PWD/scripts/ci/verify-copr.sh:/verify.sh:ro" \
             macbook12-fedora45 /verify.sh "$PROJECT" "$CHROOT" /sources
           echo "Verified signed installation from [$PROJECT](https://copr.fedorainfracloud.org/coprs/$PROJECT/builds/)." >> "$GITHUB_STEP_SUMMARY"
+          if [[ -n $before && $before == "$(python3 -m scripts.ci.schedule)" ]]; then
+            echo "receipt=$before" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Record the verified repository for daily checks
+        if: steps.signed.outputs.receipt != ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ steps.signed.outputs.receipt }}
+          path: dist/publish/plan
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 7

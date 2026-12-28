@@ -22,19 +22,51 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Select the latest stable kernel
+        id: target
+        run: |
+          scripts/build/fedora45.sh image
+          scripts/build/fedora45.sh select stable
+          echo "kernel=$(tail -n 1 dist/targets/kernels.txt)" >> "$GITHUB_OUTPUT"
+          echo "week=$(date -u +%G-%V)" >> "$GITHUB_OUTPUT"
+      - name: Check for a clean comparison this week
+        id: compared
+        if: github.event_name == 'schedule' && github.run_attempt == '1'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: dist/targets/kernels.txt
+          lookup-only: true
+          key: >-
+            wifi-preview-${{ steps.target.outputs.week }}-${{ steps.target.outputs.kernel }}-${{
+            hashFiles('packages/wifi/**', 'packages/audio/src/sources.lock', 'scripts/upstream/**',
+            'scripts/build/**', 'scripts/ci/driver-sources.sh', 'containers/fedora45/**',
+            '.github/workflows/upstream-wifi.yml') }}
       - name: Restore the pinned Wi-Fi baseline
+        if: steps.compared.outputs.cache-hit != 'true'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .cache/wifi
           key: wifi-source-${{ hashFiles('packages/wifi/src/sources.lock', 'scripts/upstream/wifi.sh') }}
       - name: Restore the pinned audio headers
+        if: steps.compared.outputs.cache-hit != 'true'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .cache/audio
           key: audio-source-${{ hashFiles('packages/audio/src/sources.lock', 'scripts/upstream/audio*.sh') }}
       - name: Compare both drivers with the signed Fedora kernel sources
         id: preview
-        run: scripts/ci/driver-sources.sh preview-wifi
+        if: steps.compared.outputs.cache-hit != 'true'
+        env:
+          KERNEL: ${{ steps.target.outputs.kernel }}
+        run: scripts/ci/driver-sources.sh preview-wifi "$KERNEL"
+      - name: Remember a clean comparison
+        if: >-
+          steps.compared.outcome == 'success' && steps.preview.outcome == 'success' &&
+          steps.preview.outputs.changed != 'true' && steps.preview.outputs.headers_changed != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: dist/targets/kernels.txt
+          key: ${{ steps.compared.outputs.cache-primary-key }}
       - name: Save the report and text diffs for review
         if: steps.preview.outputs.changed == 'true' || steps.preview.outputs.headers_changed == 'true'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
