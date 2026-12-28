@@ -10,7 +10,7 @@ cd -- "$work"
 "$root/scripts/upstream/wifi.sh" check >/dev/null
 spec=$root/packages/wifi/macbook12-wifi-kmod.spec
 cmp <(awk '/^(Source|Patch)[0-9]+:/ {print $2}' "$spec" | sort) \
-    <(awk '!/^#/ {print $2}' "$src/sources.lock" | sort)
+    <({ awk '!/^#/ {print $2}' "$src/sources.lock"; echo first-install-dracut.sh; } | sort)
 if compgen -G "$src/brcmfmac*.tar.xz" >/dev/null; then
     echo 'The driver archive must be generated outside the package tree.' >&2
     exit 1

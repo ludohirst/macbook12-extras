@@ -72,6 +72,8 @@ for name in macbook12-{nvme,wifi-suspend,camera-config}; do
             echo 'Verified pending Wi-Fi recovery prevents removal.'
             ;;
         macbook12-camera-config)
+            cmp <(printf 'fix=camera\n'; cat ../../../scripts/build/first-install-dracut.sh) \
+                <(rpm -q --qf '%{POSTTRANS}' "$name")
             verify_owner "$camera"
             cmp "$camera" "${camera##*/}"
             ;;

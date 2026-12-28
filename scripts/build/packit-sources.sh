@@ -4,6 +4,9 @@ set -euo pipefail
 
 # Packit expects the sources beside the spec and Source0 on the last line.
 cp src/* .
+if grep -Eq '^Source[0-9]+:[[:space:]]+first-install-dracut\.sh$' ./*.spec; then
+    cp ../../scripts/build/first-install-dracut.sh .
+fi
 if [[ $PACKIT_CONFIG_PACKAGE_NAME == audio && ! -f src/driver.tar.gz && ! -f src/linux-hda.tar.xz ]]; then
     ../../scripts/upstream/audio-sources.sh prepare .
 elif [[ $PACKIT_CONFIG_PACKAGE_NAME == wifi && ! -f src/brcmfmac.tar.xz ]]; then

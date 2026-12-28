@@ -5,6 +5,8 @@ selection=/usr/lib/depmod.d/macbook12-wifi.conf
 dracut=/usr/lib/dracut/dracut.conf.d/50-macbook12-wifi.conf
 case "$1" in
     installed)
+        cmp <(printf 'fix=wifi\n'; cat scripts/build/first-install-dracut.sh) \
+            <(rpm -q --qf '%{POSTTRANS}' macbook12-wifi)
         grep -Fxq 'override brcmfmac * extra/macbook12-wifi' "$selection"
         grep -Fxq 'omit_drivers+=" brcmfmac brcmfmac_wcc "' "$dracut"
         ;;

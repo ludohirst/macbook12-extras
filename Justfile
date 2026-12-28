@@ -16,6 +16,7 @@ check:
     bash tests/kernel-cache.sh
     bash tests/just.sh
     bash tests/diagnostics.sh
+    bash tests/first-install-dracut.sh
     @ids=$(python3 scripts/ci/packages.py --ids); for id in $ids; do bash "tests/$id/build-target.sh"; done
 
 # Check workflows, Git history and package files
