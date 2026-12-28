@@ -98,7 +98,8 @@ touch tests/extras/{build-target,install}.sh
 echo profile-dependency > tests/profiles/dependencies.txt
 echo extras-dependency > tests/extras/dependencies.txt
 : > calls
-just test-all testing
+GITHUB_EVENT_NAME=pull_request just test-all testing
+if grep -q 'AKMOD_CHECK=pr' calls; then exit 1; fi
 test ! -e packages/audio/src/driver.tar.gz
 test ! -e packages/audio/src/linux-hda.tar.xz
 test "$(grep -c 'select-test-kernels.sh --testing' calls)" -eq 1
@@ -116,4 +117,16 @@ PLAN
 grep -Fxq profile-dependency dependencies.txt
 grep -Fxq extras-dependency dependencies.txt
 grep -q 'run --rm --network none .*macbook12-integration' calls
+
+for event in pull_request push schedule workflow_dispatch; do
+    : > calls
+    mkdir "$work/$event"
+    GITHUB_ACTIONS=true GITHUB_EVENT_NAME="$event" BATCH_OUTPUT="$work/$event" \
+        scripts/build/fedora45.sh test next
+    if [[ $event == pull_request ]]; then
+        grep -q '^run --rm --privileged .*--env AKMOD_CHECK=pr .*run-build.sh test' calls
+    elif grep -q 'AKMOD_CHECK=pr' calls; then
+        exit 1
+    fi
+done
 printf 'Just recipe checks passed.\n'

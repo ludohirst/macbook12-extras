@@ -186,8 +186,9 @@ verify_akmods() {
     for kernel in "${kernels[@]}"; do
         build_akmod "$kernel" "$certificate"
     done
-    # Rebuild the older kernel with the same installed akmod.
-    build_akmod "${kernels[0]}" "$certificate" --rebuild
+    if [[ ${AKMOD_CHECK:-full} != pr ]]; then
+        build_akmod "${kernels[0]}" "$certificate" --rebuild
+    fi
     rm -f -- "$certificate"
     sha256sum --check "$output/embedded-srpm.sha256"
 
@@ -228,8 +229,13 @@ summary() {
     if [[ $PACKAGE_TYPE == akmod ]]; then
         printf -- '- Installed akmod sources match the tested SRPM by filename, mode and SHA-256.\n'
         printf -- '- Offline mock and akmods passed: `%s`\n' "${kernels[@]}"
-        printf -- '- Verified all three module signatures against the temporary akmods certificate.\n'
-        printf -- '- Same installed akmod rebuilt the older kernel after the newer one.\n- Removal restored both stock modules; hardware and Secure Boot loading are not tested.\n'
+        printf -- '- Verified module signatures for both kernels against the temporary akmods certificate.\n'
+        if [[ ${AKMOD_CHECK:-full} == pr ]]; then
+            printf -- '- PR checks skip the repeat build of the older kernel.\n'
+        else
+            printf -- '- Rebuilt the older kernel after the newer one and verified its signature again.\n'
+        fi
+        printf -- '- Removal restored both stock modules. Hardware and Secure Boot loading are not tested.\n'
     else
         local rpms=("$output/mock-rpms/"*.{noarch,x86_64}.rpm)
         test "${#rpms[@]}" -gt 0
