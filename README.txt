@@ -22,6 +22,10 @@ sudo dnf install macbook12-wifi-suspend
 speed up wake from deep sleep by bringing the other cpus back online after resume
 sudo dnf install macbook12-cpu-resume
 
+rescan efi variables in the background after deep sleep (optional)
+efi writes wait until the rescan finishes
+sudo dnf install macbook12-efi-resume
+
 keep facetime hd out of the initramfs and reload the idle camera in the background after deep sleep
 the driver and firmware are needed separately
 sudo dnf install macbook12-camera-config

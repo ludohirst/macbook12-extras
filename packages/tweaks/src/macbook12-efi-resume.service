@@ -1,0 +1,23 @@
+# SPDX-License-Identifier: MIT
+[Unit]
+Description=Defer the MacBook EFI variable rescan until after suspend
+Before=systemd-suspend.service
+StopWhenUnneeded=yes
+RefuseManualStart=yes
+ConditionPathIsMountPoint=/sys/firmware/efi/efivars
+ConditionPathExists=!/etc/macbook12-tweaks/efi-resume.disabled
+
+[Service]
+Type=exec
+NoNewPrivileges=yes
+ProtectHome=yes
+PrivateTmp=yes
+ProtectSystem=full
+ExecStartPre=/usr/libexec/macbook12-tweaks/macbook12-efi-resume pre
+# The stop job normally interrupts this. Bound the freeze if suspend stalls.
+ExecStart=/usr/bin/sleep 30
+ExecStop=-/usr/libexec/macbook12-tweaks/macbook12-efi-resume post
+# Retry a failed thaw and cover cancellation during startup.
+ExecStopPost=/usr/libexec/macbook12-tweaks/macbook12-efi-resume post
+TimeoutStartSec=10s
+TimeoutStopSec=10s

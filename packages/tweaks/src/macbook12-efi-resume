@@ -1,0 +1,45 @@
+#!/usr/bin/bash
+# SPDX-License-Identifier: MIT
+set -euo pipefail
+
+mount=/sys/firmware/efi/efivars
+state=/run/macbook12-efi-resume.pending
+model=/sys/class/dmi/id/product_name
+die() { echo "$*" >&2; exit 1; }
+
+umask 077
+exec 9>/run/macbook12-efi-resume.lock
+flock -n 9 || die 'EFI recovery is already running.'
+
+case ${1-} in
+    pre)
+        [[ -r $model && $(< "$model") == MacBook10,1 &&
+           -r /sys/power/mem_sleep && $(< /sys/power/mem_sleep) == *'[deep]'* &&
+           ! -e /etc/macbook12-tweaks/efi-resume.disabled ]] || exit 0
+        [[ ! -e $state ]] || die 'EFI recovery still pending.'
+        [[ ${INVOCATION_ID-} =~ ^[0-9a-f]{32}$ ]] || die 'Missing service invocation ID.'
+        info=$(findmnt -rn -M "$mount" -t efivarfs -o MAJ:MIN,FSROOT,OPTIONS,FS-OPTIONS) || exit 0
+        read -r device root options fs_options <<< "$info"
+        [[ $root == / && ,$options, == *,rw,* && ,$fs_options, == *,rw,* ]] || exit 0
+
+        # Never claim a freeze held by another process.
+        trap '' TERM INT HUP
+        fsfreeze -f "$mount" || exit 0
+        if ! printf '%s %s\n' "$INVOCATION_ID" "$device" > "$state"; then
+            fsfreeze -u "$mount"
+            rm -f -- "$state"
+            die 'Could not record the EFI freeze.'
+        fi
+        ;;
+    post|recover)
+        [[ -e $state ]] || exit 0
+        read -r owner device < "$state"
+        [[ $owner =~ ^[0-9a-f]{32}$ && $device =~ ^[0-9]+:[0-9]+$ ]] || die 'Invalid EFI recovery state.'
+        [[ $1 == recover || $owner == "${INVOCATION_ID-}" ]] || die 'Different EFI freeze owner.'
+        [[ $(findmnt -rn -M "$mount" -t efivarfs -o MAJ:MIN) == "$device" ]] ||
+            die 'The original efivarfs mount is unavailable.'
+        fsfreeze -u "$mount" || die 'EFI thaw failed. Recovery still pending.'
+        rm -- "$state"
+        ;;
+    *) echo "Usage: $0 pre|post|recover" >&2; exit 2 ;;
+esac

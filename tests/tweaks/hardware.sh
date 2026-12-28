@@ -4,12 +4,12 @@ set -euo pipefail
 cd -- "$(dirname -- "$0")/../../packages/tweaks/src"
 fixture=$(mktemp -d /tmp/macbook12-hardware.XXXXXXXX)
 trap '/usr/bin/rm -rf -- "$fixture"' EXIT
-for file in macbook12-{nvme,wifi-suspend,cpu-resume,camera-resume} 90-facetimehd-late-load.conf; do
+for file in macbook12-{nvme,wifi-suspend,cpu-resume,camera-resume,efi-resume} 90-facetimehd-late-load.conf; do
     sed -E "s#/(sys|etc|run)/#$fixture/\\1/#g" "$file" > "$fixture/$file"
 done
 cd "$fixture"
 mkdir -p bin run etc/macbook12-tweaks sys/class/dmi/id
-ln -s /usr/bin/{readlink,sort,rm,mv} bin/
+ln -s /usr/bin/{readlink,sort,rm,mv,flock} bin/
 uname() { echo "${release:-7.2.11-300.fc45.x86_64}"; }
 sleep() { :; } # Simulate timeout paths without delays.
 export -f uname sleep
@@ -213,4 +213,66 @@ cam pre
 cam post
 [[ ! -e $cam_state && -d $module ]]
 diff -u <(printf '%s facetimehd\n' rmmod modprobe) calls
-echo 'NVMe, Wi-Fi, CPU and camera fixture checks passed.'
+
+efi_state=run/macbook12-efi-resume.pending
+efi() { PATH="$fixture/bin" INVOCATION_ID=${owner:-11111111111111111111111111111111} /usr/bin/bash macbook12-efi-resume "$@"; }
+findmnt() {
+    [[ $* == "-rn -M $PWD/sys/firmware/efi/efivars -t efivarfs -o "* && ! -e absent ]] || return 1
+    if [[ ${!#} == MAJ:MIN ]]; then
+        echo "${efi_device:-0:33}"
+    else
+        echo "0:33 / ${options:-rw,nosuid,nodev,noexec,relatime rw}"
+    fi
+}
+fsfreeze() {
+    [[ $2 == "$PWD/sys/firmware/efi/efivars" ]] || return 1
+    echo "$1" >> efi-calls
+    case $1 in
+        -f) [[ ! -e held ]] && echo ours > held ;;
+        -u) [[ ! -e fail && -e held ]] && rm held ;;
+        *) return 1 ;;
+    esac
+}
+export -f fsfreeze findmnt
+touch etc/macbook12-tweaks/efi-resume.disabled
+efi pre
+rm etc/macbook12-tweaks/efi-resume.disabled
+echo MacBook9,1 > "$model"
+efi pre
+echo MacBook10,1 > "$model"
+echo '[s2idle] deep' > sys/power/mem_sleep
+efi pre
+echo 's2idle [deep]' > sys/power/mem_sleep
+touch absent
+efi pre
+rm absent
+options='ro rw' efi pre
+options='rw ro' efi pre
+efi post
+[[ ! -e efi-calls && ! -e $efi_state ]]
+
+# Never release a pre-existing freeze, even when systemd calls ExecStopPost.
+echo other > held
+efi pre
+efi post
+[[ $(< held) == other && $(< efi-calls) == -f && ! -e $efi_state ]]
+rm held efi-calls
+efi pre
+reject efi pre
+owner=22222222222222222222222222222222 reject efi post
+efi_device=0:34 reject efi post
+[[ $(< efi-calls) == -f && -s $efi_state ]]
+touch fail
+reject efi post
+[[ -e held && -s $efi_state ]]
+rm fail
+efi post
+efi post
+[[ ! -e held && ! -e $efi_state ]]
+diff -u <(printf '%s\n' -f -u -u) efi-calls
+
+efi pre
+touch etc/macbook12-tweaks/efi-resume.disabled
+owner=22222222222222222222222222222222 efi recover
+[[ ! -e held && ! -e $efi_state ]]
+echo 'NVMe, Wi-Fi, CPU, camera and EFI fixture checks passed.'

@@ -4,3 +4,5 @@ dracut
 kmod
 systemd
 systemd-udev
+util-linux
+util-linux-core
