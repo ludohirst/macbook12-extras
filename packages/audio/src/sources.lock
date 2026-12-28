@@ -1,5 +1,5 @@
-# driver_commit=8f079cf9e85d8fb03c95ecbfce492bc8817d84dd
+# driver_commit=07c58ede79df266c60e9f7705d7a8cee6640ab28
 # linux_version=7.2.15
 # linux_sha256=d0f6b1d7324c937ccaeb5c4ca7084bfcf71db2edb3e2d3a31f0ad83a681809ab
-b54b35c525bf391b1419501c8e3ded47e54d5da040a40760ebf05d335bdd3592  driver.tar.gz
+fb9b1ec294ddc240db9b7dda6aea1799a9071d63506da874cd9dc11bf508518a  driver.tar.gz
 9ff4bfebf228710e9b5783cbe4991a1b77a378cc7bac74cf6886386a1463b4a1  linux-hda.tar.xz
