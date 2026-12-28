@@ -162,6 +162,17 @@ class SecurityPolicy(unittest.TestCase):
         self.assertIn('auto-merge.sh dependabot "$NUMBER" "$SHA"', merge["run"])
         self.assertIn('auto-merge.sh verify', merge["run"])
 
+    def test_monitor_only_tracks_main_without_release_secrets(self):
+        workflow = yaml.load(Path(".github/workflows/monitor.yml").read_text(), Loader=yaml.BaseLoader)
+        self.assertEqual(set(workflow["on"]), {"schedule", "workflow_dispatch", "push"})
+        self.assertEqual(workflow["on"]["push"]["branches"], ["main"])
+        self.assertEqual(workflow["concurrency"], {"group": "release-monitor", "cancel-in-progress": "false"})
+        job, = workflow["jobs"].values()
+        self.assertEqual(job["if"], "github.repository == 'ludohirst/macbook12-extras' && github.ref == 'refs/heads/main'")
+        self.assertEqual(job["permissions"], {"actions": "read", "contents": "read", "checks": "read",
+                                              "pull-requests": "read", "issues": "write"})
+        self.assertEqual(job["steps"][-1]["run"], "/usr/bin/python3 -m scripts.ci.monitor")
+
     def test_workflows(self):
         privileged = {"fedora45.yml": "publish", "upstream-pr.yml": "app", "dependabot-merge.yml": "merge"}
         for path in Path(".github/workflows").glob("*.yml"):
@@ -200,6 +211,9 @@ class SecurityPolicy(unittest.TestCase):
                     self.assertNotIn("uses", job)
                     self.assertEqual(job["runs-on"], "ubuntu-24.04")
                     for permission, level in job.get("permissions", {}).items():
+                        if permission == "issues":
+                            self.assertEqual((path.name, name, level), ("monitor.yml", "monitor", "write"))
+                            continue
                         if permission == "packages":
                             self.assertIn((path.name, name, level), {
                                 ("container-security.yml", "scan", "write"),
@@ -209,6 +223,7 @@ class SecurityPolicy(unittest.TestCase):
                         allowed = {
                             "upstream-refresh.yml": ("pull-requests",),
                             "dependabot-merge.yml": ("contents", "pull-requests", "checks"),
+                            "monitor.yml": ("contents", "pull-requests", "checks", "actions"),
                         }.get(path.name, ("contents", "actions"))
                         self.assertIn(permission, allowed)
                         self.assertEqual(level, "read")

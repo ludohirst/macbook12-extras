@@ -1,0 +1,44 @@
+name: Check release automation
+
+on:
+  schedule:
+    - cron: '41 1-23/3 * * *'
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/monitor.yml
+      - scripts/ci/monitor.py
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-monitor
+  cancel-in-progress: false
+
+jobs:
+  monitor:
+    if: github.repository == 'ludohirst/macbook12-extras' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    permissions:
+      actions: read
+      checks: read
+      contents: read
+      pull-requests: read
+      issues: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check the GitHub and COPR clients
+        run: |
+          if ! /usr/bin/python3 -c 'import requests, yaml'; then
+            sudo apt-get -q update
+            sudo apt-get -qy install --no-install-recommends python3-requests python3-yaml
+          fi
+      - name: Check automation and manage issues only on schedule
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: /usr/bin/python3 -m scripts.ci.monitor

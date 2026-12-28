@@ -152,14 +152,17 @@ def credential(raw, owner):
         raise SystemExit("::error::Cannot reach the COPR authentication service. Retry the job.") from None
     except (configparser.Error, KeyError, TypeError, ValueError):
         raise SystemExit(f"::error::Check COPR_PUBLISH_CONFIG in copr-publish for {owner}.") from None
-    expiry = re.search(r"^# expiration date: (\d{4}-\d\d-\d\d)\b", raw, re.M)
-    if expiry:
-        try:
-            days = (dt.date.fromisoformat(expiry[1]) - dt.datetime.now(dt.timezone.utc).date()).days
-        except ValueError:
-            days = None
-        if days is not None and days <= 21:
-            print("::warning::COPR token renewal due. Update COPR_PUBLISH_CONFIG in copr-publish.", flush=True)
+    expiry = re.search(r"^#[ \t]*expiration date:[ \t]*(\d{4}-\d\d-\d\d)(?=[T\s]|$)", raw, re.M)
+    try:
+        days = (dt.date.fromisoformat(expiry[1]) - dt.datetime.now(dt.timezone.utc).date()).days if expiry else None
+    except ValueError:
+        days = None
+    if days is None:
+        print("::warning::COPR token expiry unknown. Include the expiration date comment in COPR_PUBLISH_CONFIG.")
+    elif days <= 21:
+        print("::warning::COPR token renewal due. Update COPR_PUBLISH_CONFIG in copr-publish.")
+    else:
+        print("::notice::COPR token valid for more than 21 days.")
     return f"[copr-cli]\nlogin = {login}\ntoken = {token}\nusername = {owner}\ncopr_url = {BASE}\n"
 
 
