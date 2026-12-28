@@ -1,0 +1,3 @@
+diffutils
+pipewire-utils
+tar

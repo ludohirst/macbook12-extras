@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-2.0-or-later
 set -euo pipefail
+export LC_ALL=C
 unset TAR_OPTIONS
 
 sources=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)/audio-sources.sh
@@ -13,21 +14,22 @@ work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
 "$sources" driver "$work" ..
 current=$(sed -n 's/^# driver_commit=//p' sources.lock)
-files=(cs420x.c patch_cirrus_a1534_setup.h patch_cirrus_a1534_pcm.h Makefile_cs420x)
+paths=(patch_cirrus contrib/wireplumber/wireplumber.conf.d)
 
 # Git and the archive come from separate downloads.
 verify_archive() {
-    local revision=$1 archive=$2 file entry
-    tar -tzf "$archive" > "$work/files"
-    for file in "${files[@]}"; do
-        entry="macbook12-audio-driver-$revision/patch_cirrus/$file"
-        git -C "$work/upstream" cat-file blob "$revision:patch_cirrus/$file" > "$work/expected"
-        if [[ $(grep -Fxc "$entry" "$work/files") != 1 ]] ||
-            ! tar -xOzf "$archive" -- "$entry" | cmp -s - "$work/expected"; then
+    local revision=$1 archive=$2 file prefix="macbook12-audio-driver-$1/"
+    local pattern='macbook12-audio-driver-*/'
+    git -C "$work/upstream" ls-tree -r --name-only "$revision" -- "${paths[@]}" > "$work/files"
+    tar -tzf "$archive" --wildcards --no-wildcards-match-slash -- "${paths[@]/#/$pattern}" |
+        sed -e '/\/$/d' -e "s|^$prefix||" | sort | diff -u "$work/files" -
+    while IFS= read -r file; do
+        git -C "$work/upstream" cat-file blob "$revision:$file" > "$work/expected"
+        if ! tar -xOzf "$archive" -- "$prefix$file" | cmp -s - "$work/expected"; then
             echo "::error::Audio archive does not match Git for $file at $revision." >&2
             exit 1
         fi
-    done
+    done < "$work/files"
 }
 
 git init -q --bare "$work/upstream"
@@ -39,7 +41,7 @@ if ! git -C "$work/upstream" merge-base --is-ancestor "$current" "$latest"; then
     exit 1
 fi
 verify_archive "$current" "$work/driver.tar.gz"
-changes=$(git -C "$work/upstream" diff --name-only "$current" "$latest" -- "${files[@]/#/patch_cirrus/}")
+changes=$(git -C "$work/upstream" diff --name-only "$current" "$latest" -- "${paths[@]}")
 if [[ -z $changes ]]; then
     echo "The packaged audio files at $current match upstream master at $latest."
     exit 0
