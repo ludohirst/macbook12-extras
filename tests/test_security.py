@@ -16,17 +16,17 @@ from scripts.ci.packages import discover, publication
 class SecurityPolicy(unittest.TestCase):
     def test_only_cancel_superseded_pull_requests(self):
         first_pr_run = "github.event_name == 'pull_request' && github.run_attempt == '1'"
-        names = set()
-        for filename in ("fedora45.yml", "container-security.yml"):
-            path = Path(".github/workflows") / filename
-            workflow = yaml.load(path.read_text(), Loader=yaml.BaseLoader)
-            self.assertIn("pull_request", workflow["on"])
-            self.assertEqual(workflow["concurrency"], {
-                "group": "${{ github.workflow }}-${{ " + first_pr_run + " && github.ref || github.run_id }}",
-                "cancel-in-progress": "${{ " + first_pr_run + " }}",
-            })
-            names.add(workflow["name"].casefold())
-        self.assertEqual(len(names), 2)
+        workflows = Path(".github/workflows")
+        fedora = yaml.load((workflows / "fedora45.yml").read_text(), Loader=yaml.BaseLoader)
+        scan = yaml.load((workflows / "container-security.yml").read_text(), Loader=yaml.BaseLoader)
+        self.assertIn("pull_request", fedora["on"])
+        self.assertEqual(fedora["concurrency"], {
+            "group": "${{ github.workflow }}-${{ " + first_pr_run + " && github.ref || github.run_id }}",
+            "cancel-in-progress": "${{ " + first_pr_run + " }}",
+        })
+        self.assertIn("workflow_call", scan["on"])
+        self.assertNotIn("pull_request", scan["on"])
+        self.assertNotIn("concurrency", scan)
 
     def test_only_direct_publication_to_testing(self):
         config = yaml.safe_load(Path(".packit.yaml").read_text())
@@ -69,7 +69,7 @@ class SecurityPolicy(unittest.TestCase):
         self.assertEqual(app["environment"], "upstream-driver")
         self.assertEqual(app["if"], (
             "github.repository == 'ludohirst/macbook12-extras' && github.ref == 'refs/heads/main' && "
-            "(github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')"
+            "(github.event_name == 'schedule' || github.event_name == 'push' || github.event_name == 'workflow_dispatch')"
         ))
         token, = [s for s in app["steps"] if s.get("id") == "app"]
         self.assertTrue(token["uses"].startswith("actions/create-github-app-token@"))
@@ -82,8 +82,14 @@ class SecurityPolicy(unittest.TestCase):
         self.assertIn(".total_count == 1", verify["run"])
         self.assertIn("git push --dry-run", verify["run"])
         propose, = [s for s in app["steps"] if "propose.sh" in s.get("run", "")]
-        self.assertEqual(propose["if"], "github.event_name == 'schedule'")
+        self.assertEqual(propose["if"], "github.event_name == 'schedule' || github.event_name == 'push'")
         self.assertLess(app["steps"].index(verify), app["steps"].index(propose))
+        self.assertIn("auto-merge.sh verify", verify["run"])
+        fedora = yaml.load((path.parent / "fedora45.yml").read_text(), Loader=yaml.BaseLoader)
+        guard, = [s for s in fedora["jobs"]["plan"]["steps"] if "verify-pr" in s.get("run", "")]
+        self.assertIn("github.event.pull_request.user.login == 'lh-mac12-upstream-driver[bot]'", guard["if"])
+        self.assertIn('git show "$BASE_SHA:scripts/upstream/pins.py"', guard["run"])
+        self.assertEqual(guard["env"]["BASE_SHA"], "${{ github.event.pull_request.base.sha }}")
 
     def test_workflows(self):
         privileged = {"fedora45.yml": "publish", "upstream-pr.yml": "app"}
@@ -93,29 +99,41 @@ class SecurityPolicy(unittest.TestCase):
                 workflow = yaml.load(content, Loader=yaml.BaseLoader)
                 self.assertEqual(workflow["permissions"], {"contents": "read"})
                 events = {"push", "pull_request", "workflow_dispatch", "schedule"}
-                if path.name == "upstream-pr.yml":
+                if path.name in {"upstream-pr.yml", "upstream-audio.yml", "upstream-wifi.yml", "container-security.yml"}:
                     events.add("workflow_call")
                 self.assertLessEqual(set(workflow["on"]), events)
                 references = re.findall(r"(?i)\bsecrets\s*[.\[]", content)
                 self.assertEqual(len(references), int(path.name in privileged))
-                if path.name in {"upstream-audio.yml", "upstream-wifi.yml"}:
-                    self.assertEqual(workflow["jobs"]["propose"], {
+                calls = {}
+                if path.name == "fedora45.yml":
+                    calls["scan"] = {"needs": "plan", "if": "needs.plan.outputs.scan == 'true'",
+                                     "uses": "$/.github/workflows/container-security.yml"}
+                elif path.name == "upstream-refresh.yml":
+                    self.assertEqual(workflow["on"], {"push": {"branches": ["main"]}})
+                    for driver in ("audio", "wifi"):
+                        calls[driver] = {"needs": "pending", "if": f"needs.pending.outputs.{driver} == 'true'",
+                                         "uses": f"$/.github/workflows/upstream-{driver}.yml"}
+                elif path.name in {"upstream-audio.yml", "upstream-wifi.yml"}:
+                    self.assertEqual(set(workflow["on"]), {"schedule", "workflow_dispatch", "workflow_call"})
+                    calls["propose"] = {
                         "needs": "preview",
-                        "if": "github.event_name == 'schedule' && needs.preview.outputs.pins != ''",
+                        "if": "github.event_name != 'workflow_dispatch' && needs.preview.outputs.pins != ''",
                         "uses": "$/.github/workflows/upstream-pr.yml",
                         "with": {"driver": path.stem.removeprefix("upstream-"),
                                  "pins": "${{ needs.preview.outputs.pins }}"},
-                    })
+                    }
+                self.assertEqual({k: j for k, j in workflow["jobs"].items() if "uses" in j}, calls)
                 for name, job in workflow["jobs"].items():
                     if privileged.get(path.name) != name:
                         self.assertNotIn("environment", job)
                     self.assertNotIn("secrets", job)
-                    if path.name in {"upstream-audio.yml", "upstream-wifi.yml"} and name == "propose":
+                    if name in calls:
                         continue
                     self.assertNotIn("uses", job)
                     self.assertEqual(job["runs-on"], "ubuntu-24.04")
                     for permission, level in job.get("permissions", {}).items():
-                        self.assertIn(permission, ("contents", "actions"))
+                        allowed = ("pull-requests",) if path.name == "upstream-refresh.yml" else ("contents", "actions")
+                        self.assertIn(permission, allowed)
                         self.assertEqual(level, "read")
                     for step in job["steps"]:
                         if "uses" in step:

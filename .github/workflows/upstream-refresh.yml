@@ -1,0 +1,44 @@
+name: Refresh pending driver updates
+
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  pending:
+    if: github.repository == 'ludohirst/macbook12-extras'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    permissions:
+      pull-requests: read
+    outputs:
+      audio: ${{ steps.pending.outputs.audio }}
+      wifi: ${{ steps.pending.outputs.wifi }}
+    steps:
+      - name: Find pending App PRs after main advances
+        id: pending
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for driver in audio wifi; do
+            head="$GITHUB_REPOSITORY_OWNER:automation/upstream-$driver"
+            prs=$(gh api "repos/$GITHUB_REPOSITORY/pulls?state=open&base=main&head=$head")
+            if jq -e --arg repo "$GITHUB_REPOSITORY" '
+              any(.[]; .user.login == "lh-mac12-upstream-driver[bot]" and .head.repo.full_name == $repo
+                and .draft == false and .auto_merge != null)' <<< "$prs" >/dev/null; then
+              echo "$driver=true" >> "$GITHUB_OUTPUT"
+            fi
+          done
+
+  audio:
+    needs: pending
+    if: needs.pending.outputs.audio == 'true'
+    uses: $/.github/workflows/upstream-audio.yml
+
+  wifi:
+    needs: pending
+    if: needs.pending.outputs.wifi == 'true'
+    uses: $/.github/workflows/upstream-wifi.yml

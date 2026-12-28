@@ -1,4 +1,6 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
+import json
+import os
 from pathlib import Path
 import re
 import shutil
@@ -76,3 +78,60 @@ class SourcePins(unittest.TestCase):
         self.assertEqual(lock.read_text(), original)
         lock.write_text(original + "unexpected\n")
         self.pins("read", "audio", reject=True)
+
+    def test_verify_app_pr_against_base(self):
+        env = {"PATH": os.environ["PATH"], "HOME": str(self.root), "GIT_CONFIG_NOSYSTEM": "1",
+               "GITHUB_EVENT_PATH": str(self.root / "event.json")}
+
+        def git(*args):
+            return subprocess.check_output(["git", *args], cwd=self.root, env=env, text=True).strip()
+
+        def commit(*parents):
+            git("add", "packages", "scripts")
+            return git("commit-tree", git("write-tree"), "-m", "fixture", *parents)
+
+        git("init", "-q", "-b", "main")
+        git("config", "user.name", "Fixture")
+        git("config", "user.email", "fixture@example.com")
+        base = commit()
+        bot = "lh-mac12-upstream-driver[bot]"
+        repo = {"full_name": "ludohirst/macbook12-extras"}
+        event = {"sender": {"login": bot}, "pull_request": {
+            "user": {"login": bot}, "base": {"repo": repo, "ref": "main", "sha": base},
+            "head": {"repo": repo, "ref": "automation/upstream-audio"},
+        }}
+        head = event["pull_request"]["head"]
+
+        def verify(sha, reject=False):
+            head["sha"] = sha
+            Path(env["GITHUB_EVENT_PATH"]).write_text(json.dumps(event))
+            result = subprocess.run([sys.executable, "-I", "-", "verify-pr"],
+                                    input=git("show", f"{base}:scripts/upstream/pins.py"),
+                                    cwd=self.root, env=env, capture_output=True, text=True)
+            self.assertEqual(result.returncode == 0, not reject, result.stderr)
+
+        self.pins("apply", "audio", "a" * 40 + " " + "b" * 64)
+        good = commit("-p", base)
+        verify(good)
+        for obj, key, value in ((event["sender"], "login", "reviewer"),
+                                (event["pull_request"]["user"], "login", "reviewer"),
+                                (head, "repo", {"full_name": "fork/macbook12-extras"}),
+                                (head, "ref", "unrelated"), (event["pull_request"]["base"], "ref", "other")):
+            original = obj[key]
+            obj[key] = value
+            verify(good, reject=True)
+            obj[key] = original
+        verify(commit("-p", good), reject=True)
+        spec = self.root / "packages/audio/macbook12-audio-kmod.spec"
+        lock = self.root / "packages/audio/src/sources.lock"
+        for path in (spec, lock, self.root / "scripts/upstream/pins.py"):
+            original = path.read_bytes()
+            path.write_bytes(original + b"# unrelated\n")
+            verify(commit("-p", base), reject=True)
+            path.write_bytes(original)
+        spec.chmod(0o755)
+        verify(commit("-p", base), reject=True)
+        git("restore", "--source", base, "--staged", "--worktree", "packages", "scripts")
+        self.pins("apply", "wifi", "7.3.10-300.fc45.x86_64 " + "c" * 64 + " " + "d" * 64)
+        head["ref"] = "automation/upstream-wifi"
+        verify(commit("-p", base))

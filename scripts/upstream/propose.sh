@@ -25,10 +25,18 @@ head=$(awk -v ref="$ref" '$2 == ref {print $1}' <<< "$refs")
 
 prs=$(gh api "repos/$repo/pulls?state=all&base=main&head=${repo%/*}:$branch&per_page=1")
 open=$(jq -r '.[0] | select(.state == "open") | .number' <<< "$prs")
+if [[ ${GITHUB_EVENT_NAME:-} == push && -z $open ]]; then
+    echo 'The PR has already closed.'
+    exit 0
+fi
 if [[ -n $open ]]; then
     jq -e --arg bot "$bot" --arg repo "$repo" --arg head "$head" \
         '.[0] | .user.login == $bot and .head.repo.full_name == $repo and .head.sha == $head' \
         <<< "$prs" >/dev/null || die "PR #$open does not match the App branch."
+    if jq -e '.[0].draft or .[0].auto_merge == null' <<< "$prs" >/dev/null; then
+        echo "Leaving draft or manually managed PR #$open for review."
+        exit 0
+    fi
 fi
 
 if [[ -n $head ]]; then
@@ -52,18 +60,21 @@ if [[ $driver == audio ]]; then
     preview="https://github.com/leifliddy/macbook12-audio-driver/compare/$old...$pin
 $preview"
 fi
-if [[ -z $head ]] || ! git diff --quiet "$head" -- "$lock" "$spec"; then
+if [[ -z $head || $(git rev-parse "$head^") != "$main" ]] || ! git diff --quiet "$head" -- "$lock" "$spec"; then
     git -c user.name="$bot" -c user.email="$email" commit --only \
         -m "update $driver driver to $pin" -m "$preview" -- "$lock" "$spec"
     git push --force-with-lease="$ref:$head" origin "HEAD:$ref"
+    head=$(git rev-parse HEAD)
 fi
 
 if [[ -n $open ]]; then
     echo "Using existing PR #$open."
 else
-    gh api "repos/$repo/pulls" -f base=main -f head="$branch" -f title="Update the $label driver" \
+    open=$(gh api "repos/$repo/pulls" -f base=main -f head="$branch" -f title="Update the $label driver" \
         -f body="Refresh the $label source pin, checksums and RPM release.
 
-See the latest commit for the source comparison. Review the changes and Fedora checks before merging." \
-        --jq .html_url
+See the latest commit for the source comparison. Eligible App updates squash merge after PR checks pass." \
+        --jq .number)
+    echo "Opened https://github.com/$repo/pull/$open"
 fi
+bash scripts/upstream/auto-merge.sh "$driver" "$open" "$head"

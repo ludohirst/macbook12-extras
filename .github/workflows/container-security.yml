@@ -4,19 +4,7 @@ on:
   schedule:
     - cron: '47 8 * * 1'
   workflow_dispatch:
-  pull_request:
-    paths:
-      - containers/**
-      - .packit.yaml
-      - packages/*/*.spec
-      - tests/*/dependencies.txt
-      - scripts/ci/build-test-image.sh
-      - scripts/ci/copr.py
-      - scripts/ci/driver-sources.sh
-      - scripts/ci/packages.py
-      - scripts/ci/scan-images.sh
-      - scripts/ci/setup-runner.sh
-      - .github/workflows/container-security.yml
+  workflow_call:
   push:
     branches: [main]
     paths:
@@ -34,12 +22,6 @@ on:
 
 permissions:
   contents: read
-
-concurrency:
-  group: >-
-    ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.run_attempt == '1'
-    && github.ref || github.run_id }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' && github.run_attempt == '1' }}
 
 jobs:
   scan:

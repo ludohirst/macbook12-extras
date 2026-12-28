@@ -18,7 +18,7 @@ jobs:
   app:
     if: >-
       github.repository == 'ludohirst/macbook12-extras' && github.ref == 'refs/heads/main' &&
-      (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
+      (github.event_name == 'schedule' || github.event_name == 'push' || github.event_name == 'workflow_dispatch')
     environment: upstream-driver
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -32,7 +32,7 @@ jobs:
           fetch-depth: 0
 
       - name: Recreate the update from validated fields on main
-        if: github.event_name == 'schedule'
+        if: github.event_name == 'schedule' || github.event_name == 'push'
         env:
           DRIVER: ${{ inputs.driver }}
           PINS: ${{ inputs.pins }}
@@ -52,6 +52,7 @@ jobs:
 
       - name: Verify the installation, repository scope and Git access
         id: verify
+        shell: bash
         env:
           GH_TOKEN: ${{ steps.app.outputs.token }}
           APP_SLUG: ${{ steps.app.outputs.app-slug }}
@@ -65,9 +66,12 @@ jobs:
           gh auth setup-git
           git push --dry-run origin HEAD:refs/heads/automation/verify-upstream-app
           echo "Verified $APP_SLUG for $GITHUB_REPOSITORY only." >> "$GITHUB_STEP_SUMMARY"
+          if [[ $GITHUB_EVENT_NAME == workflow_dispatch ]]; then
+            bash scripts/upstream/auto-merge.sh verify | tee -a "$GITHUB_STEP_SUMMARY"
+          fi
 
       - name: Open or refresh the driver PR
-        if: github.event_name == 'schedule'
+        if: github.event_name == 'schedule' || github.event_name == 'push'
         env:
           GH_TOKEN: ${{ steps.app.outputs.token }}
           APP_SLUG: ${{ steps.app.outputs.app-slug }}

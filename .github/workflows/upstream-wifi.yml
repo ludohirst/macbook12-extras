@@ -1,6 +1,7 @@
 name: Check Fedora Wi-Fi and audio headers
 
 on:
+  workflow_call:
   workflow_dispatch:
   schedule:
     - cron: '27 8 * * *'
@@ -47,7 +48,7 @@ jobs:
           retention-days: 14
       - name: Read the new Wi-Fi pin if both patches apply
         id: pin
-        if: github.event_name == 'schedule' && steps.preview.outputs.changed == 'true'
+        if: github.event_name != 'workflow_dispatch' && steps.preview.outputs.changed == 'true'
         env:
           PATCH: ${{ steps.preview.outputs.directory }}/wifi-update.patch
         run: |
@@ -61,7 +62,7 @@ jobs:
 
   propose:
     needs: preview
-    if: github.event_name == 'schedule' && needs.preview.outputs.pins != ''
+    if: github.event_name != 'workflow_dispatch' && needs.preview.outputs.pins != ''
     uses: $/.github/workflows/upstream-pr.yml
     with:
       driver: wifi

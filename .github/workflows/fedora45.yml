@@ -51,6 +51,8 @@ jobs:
       contents: read
       actions: read
     outputs:
+      quick: ${{ steps.check.outputs.quick }}
+      scan: ${{ steps.check.outputs.scan }}
       kernels: ${{ steps.targets.outputs.kernels }}
       cache-key: ${{ steps.targets.outputs.key }}
       matrix: ${{ steps.schedule.outputs.matrix }}
@@ -62,6 +64,13 @@ jobs:
           persist-credentials: false
           fetch-depth: 2
 
+      - name: Verify the upstream App update
+        if: github.event_name == 'pull_request' && github.event.pull_request.user.login == 'lh-mac12-upstream-driver[bot]'
+        shell: bash
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: git show "$BASE_SHA:scripts/upstream/pins.py" | python3 -I - verify-pr
+
       - name: Install build tools
         run: scripts/ci/setup-runner.sh
 
@@ -71,7 +80,7 @@ jobs:
           BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
         run: |
           just check
-          echo "quick=$(python3 -m scripts.ci.fingerprint --quick-only)" >> "$GITHUB_OUTPUT"
+          python3 -m scripts.ci.fingerprint --classify >> "$GITHUB_OUTPUT"
 
       - name: Select both kernels once for this run
         if: steps.check.outputs.quick != 'true'
@@ -121,6 +130,11 @@ jobs:
         with:
           path: .cache/${{ steps.targets.outputs.key }}
           key: ${{ steps.targets.outputs.key }}
+
+  scan:
+    needs: plan
+    if: needs.plan.outputs.scan == 'true'
+    uses: $/.github/workflows/container-security.yml
 
   packages:
     name: Verify ${{ matrix.id }}
@@ -263,6 +277,42 @@ jobs:
           scripts/build/fedora45.sh image
           scripts/ci/run-integration.sh dist/integration
           echo 'Offline installation and independent removal passed for both drivers and all tweaks.' >> "$GITHUB_STEP_SUMMARY"
+
+  checks:
+    name: PR checks
+    needs: [security, plan, scan, packages, integration]
+    if: always() && github.repository == 'ludohirst/macbook12-extras'
+    permissions: {}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    steps:
+      - name: Reject a cancelled run
+        if: cancelled()
+        run: exit 1
+      - name: Require every planned check
+        shell: bash
+        env:
+          SECURITY: ${{ needs.security.result }}
+          PLAN: ${{ needs.plan.result }}
+          QUICK: ${{ needs.plan.outputs.quick }}
+          SCAN_REQUIRED: ${{ needs.plan.outputs.scan }}
+          SCAN: ${{ needs.scan.result }}
+          MATRIX: ${{ needs.plan.outputs.matrix }}
+          PACKAGES: ${{ needs.packages.result }}
+          INTEGRATION: ${{ needs.integration.result }}
+        run: |
+          [[ $SECURITY == success && $PLAN == success ]]
+          [[ $SCAN_REQUIRED:$SCAN == true:success || $SCAN_REQUIRED:$SCAN == false:skipped ]]
+          if [[ $QUICK == true ]]; then
+            [[ -z $MATRIX && $PACKAGES == skipped && $INTEGRATION == skipped ]]
+          else
+            [[ $QUICK == false && -n $MATRIX && $INTEGRATION == success ]]
+            if [[ $MATRIX == '[]' ]]; then
+              [[ $PACKAGES == skipped ]]
+            else
+              [[ $PACKAGES == success ]]
+            fi
+          fi
 
   publish:
     name: Publish verified packages to COPR testing

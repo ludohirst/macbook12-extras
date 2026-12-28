@@ -209,6 +209,22 @@ def quick_only(root, env):
     }
 
 
+def scan_required(root, env):
+    # Pushes use GitHub's path filter. PRs use the same paths on the full merge diff.
+    if env.get("GITHUB_EVENT_NAME") != "pull_request":
+        return False
+    base = env.get("BASE_SHA", "")
+    if not re.fullmatch("[a-f0-9]{40}", base):
+        return True
+    workflow = root / ".github/workflows/container-security.yml"
+    paths = yaml.load(workflow.read_bytes(), Loader=yaml.BaseLoader)["on"]["push"]["paths"]
+    diff = subprocess.run(
+        ["git", "diff", "--quiet", "--no-renames", base, "HEAD", "--",
+         *(f":(top,glob){path}" for path in paths)], cwd=root,
+    )
+    return diff.returncode != 0
+
+
 def build_plan(root, env):
     matrix, selected = [], {}
     get = cache(api)
@@ -231,11 +247,12 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("package", nargs="?")
     parser.add_argument("--expect", help="Require this artifact name before building")
-    parser.add_argument("--quick-only", action="store_true")
+    parser.add_argument("--classify", action="store_true")
     args = parser.parse_args()
     root = Path.cwd()
-    if args.quick_only:
-        print(str(quick_only(root, os.environ)).lower())
+    if args.classify:
+        print("quick=" + str(quick_only(root, os.environ)).lower())
+        print("scan=" + str(scan_required(root, os.environ)).lower())
     elif args.package:
         target = next((p for p in discover(root) if p["id"] == args.package), None)
         if target is None:
