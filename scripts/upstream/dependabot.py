@@ -123,7 +123,7 @@ def main():
         kind = candidate(pr, os.environ["GITHUB_SHA"])
         if kind and api(f"{REPO}/pulls/{pr['number']}")["mergeable_state"] == "clean":
             print(f"Eligible {kind} update in PR #{pr['number']}", file=sys.stderr)
-            print(f"kind={kind}\nnumber={pr['number']}\nsha={pr['head']['sha']}")
+            print(f"number={pr['number']}\nsha={pr['head']['sha']}")
             return
     print("No eligible Dependabot updates.", file=sys.stderr)
 

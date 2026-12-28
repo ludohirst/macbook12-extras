@@ -61,10 +61,14 @@ elif [[ $* == "api repos/$GITHUB_REPOSITORY/pulls/2" ]]; then
     cat <<EOF
 {"state":"open","draft":false,"user":{"login":"dependabot[bot]"},"commits":1,"auto_merge":null,
  "mergeable_state":"${READY:-clean}","base":{"ref":"main","sha":"$GITHUB_SHA","repo":{"full_name":"$GITHUB_REPOSITORY"}},
- "head":{"ref":"dependabot/docker/fedora-45","sha":"$HEAD_SHA","repo":{"full_name":"$GITHUB_REPOSITORY"}}}
+ "head":{"ref":"dependabot/${UPDATE:-docker/fedora-45}","sha":"$HEAD_SHA","repo":{"full_name":"$GITHUB_REPOSITORY"}}}
 EOF
 elif [[ $* == "api --method PUT repos/$GITHUB_REPOSITORY/pulls/2/merge -f sha=${HEAD_SHA:-} -f merge_method=squash" ]]; then
     echo "$HEAD_SHA" >> "$HOME/requests"
+    if [[ -n ${REFUSAL:-} ]]; then
+        jq -n --arg message "$REFUSAL" '{message:$message}'
+        exit 1
+    fi
     echo '{"merged":true}'
 elif [[ $* == "api repos/$GITHUB_REPOSITORY/pulls/1" ]]; then
     sha=$(git --git-dir=../origin.git rev-parse "$branch")
@@ -141,6 +145,23 @@ fi
                                         cwd=self.root, env=self.env | change, capture_output=True, text=True)
                 self.assertEqual(result.returncode == 0, "GITHUB_EVENT_NAME" not in change, result.stderr)
                 self.assertEqual((self.home / "requests").exists(), not change)
+
+    def test_actions_update_uses_the_checked_sha_and_leaves_permission_denials_open(self):
+        sha = "a" * 40
+        self.env.update(DRIVER="dependabot", GITHUB_REF="refs/heads/main", HEAD_SHA=sha,
+                        UPDATE="github_actions/actions/cache-6.1.0")
+        denied = "refusing to allow a GitHub App to update workflow without `workflows` permission"
+        for refusal, expected in (("", "Merged verified"), (denied, "Left open"), ("Server error", None)):
+            with self.subTest(refusal=refusal):
+                result = subprocess.run(["bash", "scripts/upstream/auto-merge.sh", "dependabot", "2", sha],
+                                        cwd=self.root, env=self.env | {"REFUSAL": refusal},
+                                        capture_output=True, text=True)
+                self.assertEqual(result.returncode == 0, expected is not None, result.stderr)
+                if expected:
+                    self.assertIn(expected, result.stdout)
+                if refusal:
+                    self.assertNotIn("Merged verified", result.stdout)
+        self.assertEqual((self.home / "requests").read_text().splitlines(), [sha] * 3)
 
     def test_no_auto_merge_without_enforced_rules(self):
         for i, change in enumerate((dict(DISABLED="true"), dict(ALLOW="false"), dict(STRICT="false"), dict(APP="42"),
