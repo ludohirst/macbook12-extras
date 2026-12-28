@@ -10,7 +10,10 @@ import sys
 from urllib.parse import urlencode
 from urllib.request import urlopen
 
+from scripts.ci.copr_repo import validate_project
 from scripts.ci.packages import discover, publication
+
+API = "https://copr.fedorainfracloud.org/api_3"
 
 
 def read(url):
@@ -18,12 +21,22 @@ def read(url):
         return response.read()
 
 
+def metadata_hash(repo):
+    metadata = read(f"{repo}/repodata/repomd.xml")
+    if b"<repomd" not in metadata:
+        raise ValueError("Missing repository metadata")
+    return hashlib.sha256(metadata).hexdigest()
+
+
 def repository_state(job):
     owner, project = job["project"].split("/")
-    query = urlencode(dict(ownername=owner, projectname=project,
-                           with_latest_build="true", with_latest_succeeded_build="true"))
-    result = json.loads(read(f"https://copr.fedorainfracloud.org/api_3/package/list?{query}"))
+    query = urlencode(dict(ownername=owner, projectname=project))
+    settings = json.loads(read(f"{API}/project/?{query}"))
+    repo = validate_project(settings, job["project"], job["chroot"])
+    result = json.loads(read(f"{API}/package/list?{query}&with_latest_build=true&with_latest_succeeded_build=true"))
     builds = {p["name"]: p["builds"] for p in result["items"]}
+    if len(builds) != len(result["items"]) or builds.keys() != {p["source"] for p in job["packages"].values()}:
+        raise ValueError("Unexpected COPR package inventory")
     versions = {}
     for package in job["packages"].values():
         name = package["source"]
@@ -33,11 +46,7 @@ def repository_state(job):
                 or any(b["state"] != "succeeded" or job["chroot"] not in b["chroots"] for b in (latest, successful))):
             raise ValueError("COPR build needs attention")
         versions[name] = latest["id"]
-    repo = f'https://download.copr.fedorainfracloud.org/results/{job["project"]}/{job["chroot"]}'
-    metadata = read(f"{repo}/repodata/repomd.xml")
-    if b"<repomd" not in metadata:
-        raise ValueError("Missing repository metadata")
-    return versions, hashlib.sha256(metadata).hexdigest()
+    return versions, metadata_hash(repo), metadata_hash(f"{repo}-devel")
 
 
 def receipt(root, commit, artifacts):

@@ -22,11 +22,15 @@ class ScheduledChecks(unittest.TestCase):
                         GITHUB_RUN_ID="43", GITHUB_SHA="a" * 40, GITHUB_REPOSITORY="o/r", GITHUB_REPOSITORY_ID="5")
         self.selected = {"audio": {"id": 10, "digest": "sha256:" + "b" * 64}}
         job = publication(self.root, discover(self.root))
+        self.repo = f'https://download.copr.fedorainfracloud.org/results/{job["project"]}/{job["chroot"]}'
+        self.settings = dict(full_name=job["project"], storage="pulp", devel_mode=True,
+                             chroot_repos={job["chroot"]: f"{self.repo}/"})
         self.items = []
         for i, package in enumerate(job["packages"].values(), 1):
             build = {"id": i, "state": "succeeded", "chroots": [job["chroot"]]}
             self.items.append({"name": package["source"], "builds": {"latest": build, "latest_succeeded": build.copy()}})
         self.metadata = b"<repomd/>"
+        self.staged = b"<repomd/>"
         self.read = self.enterContext(patch("scripts.ci.schedule.read", side_effect=self.copr))
         self.name = receipt(self.root, self.env["GITHUB_SHA"], fingerprint(self.selected))
         self.assertRegex(self.name, r"^signed-install-[a-f0-9]{64}$")
@@ -41,9 +45,15 @@ class ScheduledChecks(unittest.TestCase):
                         head_repository={"id": 5}, event="push", status="completed", conclusion="success")
 
     def copr(self, url):
-        if url.endswith("/repodata/repomd.xml"):
+        if "/api_3/project/?" in url:
+            return json.dumps(self.settings).encode()
+        if url == f"{self.repo}/repodata/repomd.xml":
             return self.metadata
-        return json.dumps({"items": self.items}).encode()
+        if url == f"{self.repo}-devel/repodata/repomd.xml":
+            return self.staged
+        if "/api_3/package/list?" in url:
+            return json.dumps({"items": self.items}).encode()
+        self.fail(f"Unexpected COPR request: {url}")
 
     def check(self, *, runs=None, matrix=None, selected=None, **changes):
         def github(path):
@@ -73,8 +83,22 @@ class ScheduledChecks(unittest.TestCase):
         self.metadata = b'<repomd revision="2"/>'
         self.assertFalse(self.check())
         self.metadata = b"<repomd/>"
+        self.staged = b'<repomd revision="2"/>'
+        self.assertFalse(self.check())
+        self.staged = b"<repomd/>"
         builds = self.items[0]["builds"]
         builds["latest"]["id"] = builds["latest_succeeded"]["id"] = 99
+        self.assertFalse(self.check())
+
+    def test_project_drift_or_unexpected_packages_require_verification(self):
+        self.enterContext(patch("sys.stderr", new_callable=io.StringIO))
+        repos = self.settings["chroot_repos"]
+        for change in ({"full_name": "someone/else"}, {"storage": "backend"}, {"devel_mode": False},
+                       {"devel_mode": 1}, {"chroot_repos": {}}, {"chroot_repos": repos | {"extra": "other"}},
+                       {"chroot_repos": {next(iter(repos)): "https://example.org/"}}):
+            with self.subTest(change=change), patch.dict(self.settings, change):
+                self.assertFalse(self.check())
+        self.items.append(self.items[0] | {"name": "unexpected"})
         self.assertFalse(self.check())
 
     def test_uncertain_copr_status_requires_verification(self):
