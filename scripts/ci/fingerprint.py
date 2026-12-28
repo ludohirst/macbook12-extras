@@ -14,6 +14,7 @@ import subprocess
 import yaml
 
 from scripts.ci.packages import discover, packit_config
+from scripts.ci.publication import check_releases
 from scripts.ci.schedule import receipt
 
 WORKFLOW = ".github/workflows/fedora45.yml"
@@ -295,7 +296,10 @@ def main():
     root = Path.cwd()
     if args.classify:
         # Main has a separate scan workflow. Only PR scans gate package checks here.
-        scope = image_scope(root, os.environ) if os.environ.get("GITHUB_EVENT_NAME") == "pull_request" else "none"
+        scope = "none"
+        if os.environ.get("GITHUB_EVENT_NAME") == "pull_request":
+            check_releases(root, os.environ["BASE_SHA"])
+            scope = image_scope(root, os.environ)
         print("quick=" + str(quick_only(root, os.environ)).lower())
         print("scan=" + str(scope != "none").lower())
         print("images=" + scope)

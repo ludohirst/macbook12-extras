@@ -398,14 +398,17 @@ jobs:
         run: |
           scripts/ci/run-copr.sh plan >> "$GITHUB_OUTPUT"
           test "$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" = "$GITHUB_SHA"
-      - name: Submit only newer SRPMs
-        if: steps.compare.outputs.upload != ''
+      - name: Check COPR access and submit only newer SRPMs
         shell: bash
         env:
           UPLOAD: ${{ steps.compare.outputs.upload }}
           COPR_CONFIG: ${{ secrets.COPR_PUBLISH_CONFIG }}
         run: |
-          printf '%s\n' "$COPR_CONFIG" | scripts/ci/run-copr.sh submit "$UPLOAD"
+          if [[ -n $UPLOAD ]]; then
+            printf '%s\n' "$COPR_CONFIG" | scripts/ci/run-copr.sh submit "$UPLOAD"
+          else
+            printf '%s\n' "$COPR_CONFIG" | scripts/ci/run-copr.sh auth
+          fi
       - name: Check the complete staged repository against the tested SRPMs
         id: staged
         run: scripts/ci/run-copr.sh inspect >> "$GITHUB_OUTPUT"

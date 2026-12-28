@@ -19,6 +19,33 @@ STAGED = PUBLIC | {key: "b" * 64 for key in SOURCE.rpms()}
 
 
 class RepositoryTests(unittest.TestCase):
+    def test_retry_missing_indexes_but_never_assume_they_are_empty(self):
+        http = Mock()
+        missing = Mock(status_code=404)
+        missing.raise_for_status.side_effect = OSError("404")
+        url = URL + "/repodata/repomd.xml"
+        with patch.dict("sys.modules", requests=http), patch("time.sleep") as sleep:
+            http.get.side_effect = [missing, Mock(status_code=200, content=b"index")]
+            self.assertEqual(repo.download(url), b"index")
+            sleep.assert_called_once()
+            http.get.side_effect = [missing] * 3
+            with self.assertRaisesRegex(OSError, "404"):
+                repo.inventory(URL)
+            self.assertEqual(sleep.call_count, 3)
+
+    def test_only_valid_zero_package_metadata_is_empty(self):
+        for xml in ('<metadata packages="0"/>', '<error packages="0"/>', '<metadata packages="1"/>'):
+            archive = gzip.compress(xml.encode())
+            digest = hashlib.sha256(archive).hexdigest()
+            index = (f'<repomd><data type="primary"><checksum type="sha256">{digest}</checksum>'
+                     f'<location href="repodata/{digest}-primary.xml.gz"/></data></repomd>')
+            with self.subTest(xml=xml), patch.object(repo, "download", side_effect=[index, archive]):
+                if xml == '<metadata packages="0"/>':
+                    self.assertEqual(repo.inventory(URL), {})
+                else:
+                    with self.assertRaises(ValueError):
+                        repo.inventory(URL)
+
     def test_primary_checksum_and_package_identity(self):
         xml = (f'<metadata xmlns="urn:test" packages="1"><package><name>tweaks</name><arch>src</arch>'
                f'<version epoch="0" ver="1.2" rel="5.fc45"/><checksum type="sha256">{"a"*64}</checksum>'
@@ -70,11 +97,22 @@ class PromotionTests(unittest.TestCase):
     def test_manual_mode_is_required_before_credentials(self):
         self.api.return_value = {"full_name": PROJECT, "storage": "pulp", "devel_mode": False,
                                  "chroot_repos": {CHROOT: f"{URL}/"}}
-        for action in ("plan", "submit", "inspect", "promote", "confirm"):
+        for action in ("plan", "auth", "submit", "inspect", "promote", "confirm"):
             with self.assertRaisesRegex(ValueError, "manual COPR"):
                 copr.main(PROJECT, CHROOT, action)
         self.auth.assert_not_called()
         self.cli.assert_not_called()
+
+    def test_first_publication_requires_a_clean_install_without_an_upgrade(self):
+        staged = {key: STAGED[key] for key in SOURCE.rpms()}
+        self.inventory.side_effect = [{}, staged]
+        packages = {"tweaks": {"builds": {"latest_succeeded": {"id": 42}}}}
+        with patch.object(copr, "candidates", return_value={"tweaks": SOURCE}), \
+                patch.object(copr, "packages_in", return_value=packages), \
+                patch.object(copr, "built", return_value=NEW), patch.object(repo, "verify_build") as verify:
+            copr.inspect(PROJECT, CHROOT, URL)
+            verify.assert_called_once_with(URL, 42, SOURCE, staged)
+            self.assertIn("promote=true\nupgrade=false", self.output.getvalue())
 
     def test_resume_waits_for_complete_set_even_without_uploads(self):
         packages = {"tweaks": {"builds": {"latest_succeeded": {"id": 42}}}}
@@ -90,7 +128,11 @@ class PromotionTests(unittest.TestCase):
             self.inventory.side_effect = [STAGED, STAGED]
             copr.inspect(PROJECT, CHROOT, URL)
             self.assertIn("promote=false\nupgrade=false", self.output.getvalue())
-            verify.assert_called_once()
+            self.assertEqual(verify.call_count, 2)
+            self.inventory.side_effect = [STAGED, STAGED]
+            verify.side_effect = ValueError("sources differ")
+            with self.assertRaisesRegex(ValueError, "sources differ"):
+                copr.inspect(PROJECT, CHROOT, URL)
         self.auth.assert_not_called()
         self.cli.assert_not_called()
 

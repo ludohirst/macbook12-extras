@@ -87,7 +87,9 @@ class SecurityPolicy(unittest.TestCase):
         self.assertEqual(publish["concurrency"]["cancel-in-progress"], "false")
         submit, promote = [s for s in publish["steps"] if "COPR_CONFIG" in s.get("env", {})]
         self.assertLess(publish["steps"].index(stage), publish["steps"].index(submit))
-        self.assertEqual(submit["if"], "steps.compare.outputs.upload != ''")
+        self.assertNotIn("if", submit)
+        self.assertIn("if [[ -n $UPLOAD ]]", submit["run"])
+        self.assertIn("scripts/ci/run-copr.sh auth", submit["run"])
         self.assertEqual(submit["env"]["COPR_CONFIG"], "${{ secrets.COPR_PUBLISH_CONFIG }}")
         self.assertIn("scripts/ci/run-copr.sh submit", submit["run"])
         self.assertEqual(promote["env"]["COPR_CONFIG"], submit["env"]["COPR_CONFIG"])
