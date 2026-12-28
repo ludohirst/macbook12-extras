@@ -30,9 +30,27 @@ if [[ $1 == verify ]]; then exit 0; fi
 driver=$1
 number=$2
 sha=$3
-[[ $driver == audio || $driver == wifi ]]
+[[ $driver == audio || $driver == wifi || $driver == dependabot ]]
 [[ $number =~ ^[1-9][0-9]*$ && $sha =~ ^[0-9a-f]{40}$ ]]
 pr=$(gh api "repos/$repo/pulls/$number")
+if [[ $driver == dependabot ]]; then
+    # Only merge an already-green SHA. A later push must be classified again.
+    [[ $GITHUB_EVENT_NAME == schedule && $GITHUB_REF == refs/heads/main ]]
+    if ! jq -e --arg repo "$repo" --arg sha "$sha" --arg main "$GITHUB_SHA" '
+        .state == "open" and .draft == false and .auto_merge == null and .commits == 1 and
+        .user.login == "dependabot[bot]" and .base.repo.full_name == $repo and
+        .base.ref == "main" and .base.sha == $main and .head.repo.full_name == $repo and
+        .head.sha == $sha and (.head.ref | startswith("dependabot/")) and .mergeable_state == "clean"
+    ' <<< "$pr" >/dev/null; then
+        echo "PR #$number changed or isn't ready to merge."
+        exit 0
+    fi
+    gh api --method PUT "repos/$repo/pulls/$number/merge" -f sha="$sha" -f merge_method=squash |
+        jq -e '.merged == true' >/dev/null
+    echo "Merged verified Dependabot PR #$number at $sha."
+    exit 0
+fi
+
 jq -e --arg repo "$repo" --arg branch "automation/upstream-$driver" --arg sha "$sha" \
     --arg main "$GITHUB_SHA" --argjson bot "$BOT_ID" '
     .state == "open" and .draft == false and .user.id == $bot and

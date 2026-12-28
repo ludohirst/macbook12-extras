@@ -91,8 +91,27 @@ class SecurityPolicy(unittest.TestCase):
         self.assertIn('git show "$BASE_SHA:scripts/upstream/pins.py"', guard["run"])
         self.assertEqual(guard["env"]["BASE_SHA"], "${{ github.event.pull_request.base.sha }}")
 
+    def test_dependabot_merge_runs_only_from_main(self):
+        path = Path(".github/workflows/dependabot-merge.yml")
+        workflow = yaml.load(path.read_text(), Loader=yaml.BaseLoader)
+        self.assertEqual(set(workflow["on"]), {"schedule", "workflow_dispatch"})
+        job = workflow["jobs"]["merge"]
+        self.assertEqual(job["if"], "github.repository == 'ludohirst/macbook12-extras' && github.ref == 'refs/heads/main'")
+        self.assertEqual(job["environment"], "upstream-driver")
+        checkout, plan, app, merge = job["steps"]
+        self.assertEqual(checkout["with"], {"persist-credentials": "false"})
+        self.assertEqual(plan["env"], {"GH_TOKEN": "${{ github.token }}"})
+        self.assertIn("scripts/upstream/dependabot.py", plan["run"])
+        self.assertEqual(app["with"]["permission-workflows"], (
+            "${{ (inputs.verify_workflows || (github.event_name == 'schedule' && "
+            "steps.plan.outputs.kind == 'github_actions')) && 'write' || '' }}"
+        ))
+        self.assertIn('if [[ $GITHUB_EVENT_NAME == schedule ]]; then', merge["run"])
+        self.assertIn('auto-merge.sh dependabot "$NUMBER" "$SHA"', merge["run"])
+        self.assertIn('auto-merge.sh verify', merge["run"])
+
     def test_workflows(self):
-        privileged = {"fedora45.yml": "publish", "upstream-pr.yml": "app"}
+        privileged = {"fedora45.yml": "publish", "upstream-pr.yml": "app", "dependabot-merge.yml": "merge"}
         for path in Path(".github/workflows").glob("*.yml"):
             with self.subTest(path=path):
                 content = path.read_text()
@@ -132,7 +151,10 @@ class SecurityPolicy(unittest.TestCase):
                     self.assertNotIn("uses", job)
                     self.assertEqual(job["runs-on"], "ubuntu-24.04")
                     for permission, level in job.get("permissions", {}).items():
-                        allowed = ("pull-requests",) if path.name == "upstream-refresh.yml" else ("contents", "actions")
+                        allowed = {
+                            "upstream-refresh.yml": ("pull-requests",),
+                            "dependabot-merge.yml": ("contents", "pull-requests", "checks"),
+                        }.get(path.name, ("contents", "actions"))
                         self.assertIn(permission, allowed)
                         self.assertEqual(level, "read")
                     for step in job["steps"]:
