@@ -1,13 +1,15 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
+import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 
 import yaml
 
-from scripts.ci.fingerprint import WORKFLOW, quick_only, scan_required
+from scripts.ci.fingerprint import WORKFLOW, image_scope, quick_only
 
 
 class PullRequestChecks(unittest.TestCase):
@@ -51,38 +53,86 @@ class PullRequestChecks(unittest.TestCase):
         self.assertFalse(passes("schedule", **(daily | {"MATRIX": '[{"id":"audio"}]'})))
         self.assertFalse(passes("schedule", **(daily | {"SECURITY": "failure"})))
 
-    def test_scan_on_full_pull_request_diff(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            config = Path(".github/workflows/container-security.yml")
-            (root / config.parent).mkdir(parents=True)
-            shutil.copy(config, root / config)
 
-            def git(*args):
-                return subprocess.check_output(["git", "-c", "user.name=Test", "-c", "user.email=test@example.org",
-                                                *args], cwd=root, text=True).strip()
+class ImageScope(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.git("init", "-q")
+        config = Path(".github/workflows/container-security.yml")
+        (self.root / config.parent).mkdir(parents=True)
+        shutil.copy(config, self.root / config)
+        self.env = {"GITHUB_EVENT_NAME": "pull_request", "BASE_SHA": self.commit()}
 
-            def commit():
-                git("add", ".")
-                git("commit", "-qm", "fixture")
-                return git("rev-parse", "HEAD")
+    def git(self, *args):
+        return subprocess.check_output(["git", "-c", "user.name=Test", "-c", "user.email=test@example.org",
+                                        *args], cwd=self.root, text=True).strip()
 
-            git("init", "-q")
-            env = {"GITHUB_EVENT_NAME": "pull_request", "BASE_SHA": commit()}
-            (root / "README.txt").touch()
-            commit()
-            self.assertTrue(quick_only(root, env))
-            self.assertFalse(scan_required(root, env))
-            self.assertTrue(scan_required(root, {"GITHUB_EVENT_NAME": "pull_request"}))
-            for index in range(305):
-                (root / f"file-{index}").touch()
-            spec = root / "packages/wifi/macbook12-wifi-kmod.spec"
-            spec.parent.mkdir(parents=True)
-            spec.touch()
-            latest = commit()
-            self.assertFalse(quick_only(root, env))
-            self.assertTrue(scan_required(root, env))
-            self.assertFalse(scan_required(root, env | {"GITHUB_EVENT_NAME": "push"}))
-            spec.unlink()
-            commit()
-            self.assertTrue(scan_required(root, env | {"BASE_SHA": latest}))
+    def commit(self, *paths):
+        for name in paths:
+            path = self.root / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.touch()
+        self.git("add", ".")
+        self.git("commit", "-qm", "fixture")
+        return self.git("rev-parse", "HEAD")
+
+    def test_image_dependencies(self):
+        for path, scope in {
+            "packages/wifi/macbook12-wifi-kmod.spec": "none",
+            "tests/audio/dependencies.txt": "integration",
+            ".packit.yaml": "integration",
+            "scripts/ci/packages.py": "integration",
+            "scripts/ci/copr.py": "copr",
+            "scripts/ci/copr_repo.py": "copr",
+            "scripts/ci/driver-sources.sh": "source-check",
+            "scripts/ci/build-test-image.sh": "copr integration source-check",
+            "containers/fedora45/Dockerfile": "copr fedora45 integration source-check",
+            "containers/audit/Dockerfile": "audit",
+            "containers/mock/Dockerfile": "mock packit",
+            "containers/packit/Dockerfile": "mock packit",
+            "containers/grype/Dockerfile": "all",
+            "containers/unknown/file": "all",
+            "scripts/ci/fingerprint.py": "all",
+            WORKFLOW: "all",
+        }.items():
+            with self.subTest(path=path):
+                latest = self.commit(path)
+                self.assertEqual(image_scope(self.root, self.env), scope)
+                self.env["BASE_SHA"] = latest
+
+    def test_full_diff_including_deletions(self):
+        self.commit("README.txt")
+        self.assertTrue(quick_only(self.root, self.env))
+        self.assertEqual(image_scope(self.root, self.env), "none")
+        self.commit("tests/audio/dependencies.txt", *(f"file-{i}" for i in range(305)))
+        latest = self.commit("scripts/ci/copr_repo.py")
+        self.assertFalse(quick_only(self.root, self.env))
+        for event in ("pull_request", "push"):
+            self.assertEqual(image_scope(self.root, self.env | {"GITHUB_EVENT_NAME": event}), "copr integration")
+        (self.root / "scripts/ci/copr_repo.py").rename(self.root / "unmonitored.py")
+        self.commit()
+        self.assertEqual(image_scope(self.root, self.env | {"BASE_SHA": latest}), "copr")
+
+    def test_full_scan_on_uncertainty_and_periodic_checks(self):
+        for event in ("schedule", "workflow_dispatch"):
+            self.assertEqual(image_scope(self.root, self.env | {"GITHUB_EVENT_NAME": event}), "all")
+        for base in ("", "0" * 40):
+            self.assertEqual(image_scope(self.root, self.env | {"BASE_SHA": base}), "all")
+        (self.root / ".github/workflows/container-security.yml").unlink()
+        self.assertEqual(image_scope(self.root, self.env), "all")
+
+    def test_main_scans_separately_from_pr_gate(self):
+        self.commit("containers/audit/Dockerfile")
+
+        def cli(event, flag):
+            env = dict(os.environ, **self.env, PYTHONPATH=str(Path.cwd()))
+            env["GITHUB_EVENT_NAME"] = event
+            return subprocess.check_output([sys.executable, "-m", "scripts.ci.fingerprint", flag],
+                                           env=env, cwd=self.root, text=True).splitlines()
+
+        self.assertEqual(cli("pull_request", "--classify"), ["quick=false", "scan=true", "images=audit"])
+        self.assertEqual(cli("push", "--classify"), ["quick=false", "scan=false", "images=none"])
+        self.assertEqual(cli("push", "--images"), ["audit"])
+        self.assertEqual(cli("schedule", "--images"), ["all"])

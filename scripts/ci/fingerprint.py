@@ -214,20 +214,42 @@ def quick_only(root, env):
     }
 
 
-def scan_required(root, env):
-    # Pushes use GitHub's path filter. PRs use the same paths on the full merge diff.
-    if env.get("GITHUB_EVENT_NAME") != "pull_request":
-        return False
+def image_scope(root, env):
     base = env.get("BASE_SHA", "")
-    if not re.fullmatch("[a-f0-9]{40}", base):
-        return True
+    if env.get("GITHUB_EVENT_NAME") not in ("pull_request", "push") or not re.fullmatch("[a-f0-9]{40}", base):
+        return "all"
     workflow = root / ".github/workflows/container-security.yml"
-    paths = yaml.load(workflow.read_bytes(), Loader=yaml.BaseLoader)["on"]["push"]["paths"]
-    diff = subprocess.run(
-        ["git", "diff", "--quiet", "--no-renames", base, "HEAD", "--",
-         *(f":(top,glob){path}" for path in paths)], cwd=root,
-    )
-    return diff.returncode != 0
+    try:
+        paths = yaml.load(workflow.read_bytes(), Loader=yaml.BaseLoader)["on"]["push"]["paths"]
+        if not isinstance(paths, list) or not paths:
+            return "all"
+        diff = subprocess.check_output(
+            ["git", "diff", "--no-renames", "--name-only", "-z", base, "HEAD", "--",
+             *(f":(top,glob){path}" for path in paths)], cwd=root, stderr=subprocess.DEVNULL, text=True,
+        )
+    except (OSError, ValueError, TypeError, KeyError, subprocess.SubprocessError, yaml.YAMLError):
+        return "all"
+
+    images = set()
+    derived = {"source-check", "integration", "copr"}
+    for path in filter(None, diff.split("\0")):
+        if path in (".packit.yaml", "scripts/ci/packages.py") or re.fullmatch(r"tests/[^/]+/dependencies\.txt", path):
+            images.add("integration")
+        elif path in ("scripts/ci/copr.py", "scripts/ci/copr_repo.py"):
+            images.add("copr")
+        elif path == "scripts/ci/driver-sources.sh":
+            images.add("source-check")
+        elif path == "scripts/ci/build-test-image.sh":
+            images.update(derived)
+        elif path == "containers/fedora45/Dockerfile":
+            images.update(derived, {"fedora45"})
+        elif path == "containers/audit/Dockerfile":
+            images.add("audit")
+        elif path in ("containers/mock/Dockerfile", "containers/packit/Dockerfile"):
+            images.update({"mock", "packit"})
+        else:
+            return "all"
+    return " ".join(sorted(images)) or "none"
 
 
 def build_plan(root, env):
@@ -268,11 +290,17 @@ def main():
     parser.add_argument("package", nargs="?")
     parser.add_argument("--expect", help="Require this artifact name before building")
     parser.add_argument("--classify", action="store_true")
+    parser.add_argument("--images", action="store_true")
     args = parser.parse_args()
     root = Path.cwd()
     if args.classify:
+        # Main has a separate scan workflow. Only PR scans gate package checks here.
+        scope = image_scope(root, os.environ) if os.environ.get("GITHUB_EVENT_NAME") == "pull_request" else "none"
         print("quick=" + str(quick_only(root, os.environ)).lower())
-        print("scan=" + str(scan_required(root, os.environ)).lower())
+        print("scan=" + str(scope != "none").lower())
+        print("images=" + scope)
+    elif args.images:
+        print(image_scope(root, os.environ))
     elif args.package:
         target = next((p for p in discover(root) if p["id"] == args.package), None)
         if target is None:

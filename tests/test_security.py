@@ -32,18 +32,25 @@ class SecurityPolicy(unittest.TestCase):
         fedora = yaml.load((workflows / "fedora45.yml").read_text(), Loader=yaml.BaseLoader)
         scan = yaml.load((workflows / "container-security.yml").read_text(), Loader=yaml.BaseLoader)
         self.assertEqual(scan["on"]["push"]["branches"], ["main"])
+        self.assertEqual(scan["on"]["schedule"], [{"cron": "17 6 * * 0"}])
         job = scan["jobs"]["scan"]
         self.assertEqual(job["if"], "github.repository == 'ludohirst/macbook12-extras' && github.ref == 'refs/heads/main'")
         self.assertEqual(job["permissions"], {"actions": "read", "contents": "read", "packages": "write"})
         check, push, record = job["steps"][-3:]
-        self.assertEqual(check["run"], "scripts/ci/scan-images.sh")
+        self.assertEqual(job["steps"][0]["with"]["fetch-depth"], "0")
+        self.assertEqual(check["env"]["BASE_SHA"], "${{ github.event.before }}")
+        self.assertIn("python3 -m scripts.ci.fingerprint --images", check["run"])
+        self.assertIn('scripts/ci/scan-images.sh "$images"', check["run"])
         self.assertNotIn("continue-on-error", check)
         self.assertEqual(push["run"], "python3 -m scripts.ci.builders publish")
-        self.assertNotIn("if", push)
+        self.assertEqual(push["if"], f"steps.{check['id']}.outputs.builders == 'true'")
+        self.assertEqual(record["if"], "steps.publish.outputs.receipt != ''")
         self.assertEqual(record["with"]["name"], "${{ steps.publish.outputs.receipt }}")
         pr = fedora["jobs"]["scan"]
         self.assertEqual(pr["if"], "needs.plan.outputs.scan == 'true'")
-        self.assertEqual(pr["steps"][-1]["run"], check["run"])
+        self.assertEqual(pr["steps"][-1]["run"], 'scripts/ci/scan-images.sh "$IMAGES"')
+        self.assertEqual(pr["steps"][-1]["env"]["IMAGES"], "${{ needs.plan.outputs.images }}")
+        self.assertEqual(fedora["jobs"]["plan"]["outputs"]["images"], "${{ steps.check.outputs.images }}")
         self.assertEqual(fedora["jobs"]["packages"]["permissions"], {"contents": "read", "packages": "read"})
 
     def test_only_direct_publication_to_testing(self):
@@ -227,7 +234,7 @@ class SecurityPolicy(unittest.TestCase):
             for base in bases:
                 self.assertRegex(base, r"@sha256:[a-f0-9]{64}$")
 
-    def test_grype_scans_base_and_derived_images(self):
+    def scan_images(self, *scope, failure=""):
         with tempfile.TemporaryDirectory() as tmp:
             engine = Path(tmp) / "engine"
             engine.write_text("""#!/usr/bin/env bash
@@ -242,24 +249,50 @@ case $1 in
         if [[ $* == *docker-archive:* ]]; then
             image=$(<"$0.image")
             echo "$image $*" >> "$0.scans"
-            [[ $image != macbook12-source-check ]]
+            [[ $image != "$FAIL_IMAGE" ]]
         fi
         ;;
 esac
 """)
             engine.chmod(0o700)
-            result = subprocess.run(["scripts/ci/scan-images.sh"], capture_output=True, text=True,
-                                    env={**os.environ, "CONTAINER_ENGINE": str(engine)})
-            self.assertEqual(result.returncode, 1)
-            self.assertIn("finding in macbook12-source-check", result.stderr)
+            output = Path(tmp) / "output"
+            output.touch()
+            result = subprocess.run(["scripts/ci/scan-images.sh", *scope], capture_output=True, text=True,
+                                    env={**os.environ, "CONTAINER_ENGINE": str(engine), "GITHUB_OUTPUT": str(output),
+                                         "FAIL_IMAGE": failure})
+            self.assertEqual(result.returncode, int(bool(failure)), result.stderr)
+            if failure:
+                self.assertIn(f"finding in {failure}", result.stderr)
             builds = engine.with_suffix(".builds").read_text()
             scans = engine.with_suffix(".scans").read_text().splitlines()
+            return re.findall(r"--tag (\S+)", builds), scans, output.read_text()
 
+    def test_grype_scans_base_and_derived_images(self):
+        builds, scans, output = self.scan_images()
         expected = [f"macbook12-{p.parent.name}" for p in Path("containers").glob("*/Dockerfile")]
         expected += ["macbook12-source-check", "macbook12-integration", "macbook12-copr"]
-        self.assertCountEqual(re.findall(r"--tag (\S+)", builds), expected)
+        self.assertCountEqual(builds, expected)
+        self.assertEqual(output, "builders=true\n")
         self.assertCountEqual([line.split()[0] for line in scans], expected)
         for line in scans:
             self.assertIn("--network none", line)
             self.assertIn("--only-fixed --fail-on high", line)
             self.assertEqual("--config /grype.yaml" in line, line.startswith("macbook12-packit "))
+
+    def test_grype_builds_only_selected_images_and_prerequisites(self):
+        for scope, prerequisites in (("audit", []), ("integration", ["fedora45"]),
+                                     ("copr integration source-check", ["fedora45"]),
+                                     ("copr fedora45 integration source-check", []),
+                                     ("mock", []), ("mock packit", [])):
+            with self.subTest(scope=scope):
+                builds, scans, output = self.scan_images(scope)
+                expected = ["macbook12-" + name for name in scope.split()]
+                self.assertCountEqual(builds, expected + ["macbook12-" + name for name in ["grype", *prerequisites]])
+                self.assertCountEqual([line.split()[0] for line in scans], expected)
+                self.assertEqual(output, "builders=true\n" if scope == "mock packit" else "")
+
+    def test_any_scan_failure_blocks_publishing(self):
+        for scope, failure in (("all", "macbook12-source-check"), ("mock packit", "macbook12-packit")):
+            with self.subTest(failure=failure):
+                _, _, output = self.scan_images(scope, failure=failure)
+                self.assertEqual(output, "")

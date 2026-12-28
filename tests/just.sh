@@ -55,13 +55,21 @@ for mount; do
     elif [[ $mount == *:/sources:ro,z ]]; then
         src=${mount%:/sources:ro,z}
         [[ -f $src/driver.tar.gz && -f $src/linux-hda.tar.xz ]]
+    elif [[ $mount == *:/integration.plan:ro,z ]]; then
+        plan=${mount%:/integration.plan:ro,z}
+        [[ -s $plan && ! -L $plan ]]
+        cp "$plan" plan
+        dirname "$plan" > plan-dir
     fi
 done
 if [[ $* == *select-test-kernels.sh* ]]; then
     printf '%s\n' 7.2.11-300.fc45.x86_64 7.3.11-300.fc45.x86_64
 fi
 if [[ $1 == build && $3 == macbook12-integration ]]; then
-    cp "${!#}"/{dependencies.txt,plan} .
+    context=${!#}
+    [[ $(ls -A "$context") == dependencies.txt && $(cat) != *plan* ]]
+    cp "$context/dependencies.txt" .
+    echo "$context" > context-dir
 fi
 SH
 chmod +x engine
@@ -97,6 +105,7 @@ printf '%%files -n first-fix\n%%files -n second-fix\n' > packages/extras/extras.
 touch tests/extras/{build-target,install}.sh
 echo profile-dependency > tests/profiles/dependencies.txt
 echo extras-dependency > tests/extras/dependencies.txt
+echo driver-dependency > tests/next/dependencies.txt
 : > calls
 GITHUB_EVENT_NAME=pull_request just test-all testing
 if grep -q 'AKMOD_CHECK=pr' calls; then exit 1; fi
@@ -114,9 +123,11 @@ profiles rpm noarch profiles
 next akmod x86_64 akmod-new-driver new-driver kmod-new-driver
 extras rpm x86_64 first-fix second-fix
 PLAN
-grep -Fxq profile-dependency dependencies.txt
-grep -Fxq extras-dependency dependencies.txt
-grep -q 'run --rm --network none .*macbook12-integration' calls
+diff -u <(printf '%s\n' akmods driver-dependency elfutils-libelf-devel extras-dependency gcc kmod kmodtool \
+    make patch profile-dependency) dependencies.txt
+grep -q '^run --rm --network none .*:/artifacts:ro,z .*:/integration.plan:ro,z .*macbook12-integration' calls
+test ! -e "$(<plan-dir)"
+test ! -e "$(<context-dir)"
 
 for event in pull_request push schedule workflow_dispatch; do
     : > calls
@@ -129,4 +140,18 @@ for event in pull_request push schedule workflow_dispatch; do
         exit 1
     fi
 done
+
+# Building the image only needs the registered package kinds and dependencies.
+sed -i -E '/^  (audio|next|extras):/d' .packit.yaml
+mv packages/{audio,next,extras} .
+mv packages/profiles/profiles.spec .
+scripts/ci/build-test-image.sh integration
+diff -u tests/profiles/dependencies.txt dependencies.txt
+printf '%%files -n changed-profile\n' > packages/profiles/profiles.spec
+scripts/ci/run-integration.sh dist
+grep -Fxq 'profiles rpm x86_64 changed-profile' plan
+diff -u tests/profiles/dependencies.txt dependencies.txt
+mv tests/profiles/dependencies.txt original-deps
+ln -s "$work/original-deps" tests/profiles/dependencies.txt
+if scripts/ci/build-test-image.sh integration 2>/dev/null; then exit 1; fi
 printf 'Just recipe checks passed.\n'

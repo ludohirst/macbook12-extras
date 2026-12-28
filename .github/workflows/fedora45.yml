@@ -55,6 +55,7 @@ jobs:
       quick: ${{ steps.check.outputs.quick }}
       verified: ${{ github.event_name == 'schedule' && steps.schedule.outputs.verified == 'true' }}
       scan: ${{ steps.check.outputs.scan }}
+      images: ${{ steps.check.outputs.images }}
       builders: ${{ steps.builders.outputs.images }}
       kernels: ${{ steps.targets.outputs.kernels }}
       cache-key: ${{ steps.targets.outputs.key }}
@@ -153,7 +154,10 @@ jobs:
         with:
           persist-credentials: false
       - run: scripts/ci/setup-runner.sh minimal
-      - run: scripts/ci/scan-images.sh
+      - name: Scan affected images
+        env:
+          IMAGES: ${{ needs.plan.outputs.images }}
+        run: scripts/ci/scan-images.sh "$IMAGES"
 
   packages:
     name: Verify ${{ matrix.id }}

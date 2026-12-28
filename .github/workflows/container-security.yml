@@ -9,16 +9,18 @@ on:
     paths:
       - containers/**
       - .packit.yaml
-      - packages/*/*.spec
       - tests/*/dependencies.txt
       - scripts/ci/build-test-image.sh
       - scripts/ci/builders.py
       - scripts/ci/copr.py
+      - scripts/ci/copr_repo.py
       - scripts/ci/driver-sources.sh
+      - scripts/ci/fingerprint.py
       - scripts/ci/packages.py
       - scripts/ci/scan-images.sh
       - scripts/ci/setup-runner.sh
       - .github/workflows/container-security.yml
+      - .github/workflows/fedora45.yml
 
 permissions:
   contents: read
@@ -37,11 +39,18 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 0
       - name: Install package discovery dependencies
         run: scripts/ci/setup-runner.sh minimal
       - name: Check for fixable high or critical vulnerabilities
-        run: scripts/ci/scan-images.sh
+        id: grype
+        env:
+          BASE_SHA: ${{ github.event.before }}
+        run: |
+          images=$(python3 -m scripts.ci.fingerprint --images)
+          if [[ $images != none ]]; then scripts/ci/scan-images.sh "$images"; fi
       - name: Push the scanned Packit and Mock images to GHCR
+        if: steps.grype.outputs.builders == 'true'
         id: publish
         env:
           GH_TOKEN: ${{ github.token }}
